@@ -28,3 +28,5 @@ This encounter had two medication orders with different ID within 4 hours, and t
 
 665086770  ┆ 2022-10-07 11:36:00 ┆ Medication Order           ┆ IV Antibiotics          ┆ 501410508 ┆ CEFAZOLIN 1 GRAM SOLUTION FOR … ┆ 2022-10-07 11:36:00       ┆ 1      │
 │ 665086770  ┆ 2022-10-07 15:32:00 ┆ Medication Order           ┆ IV Antibiotics          ┆ 501448553 ┆ CEFAZOLIN 1 GRAM SOLUTION FOR … ┆ 2022-10-07 15:32:00       ┆ 1      │
+
+
