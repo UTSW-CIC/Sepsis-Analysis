@@ -20,6 +20,55 @@ decisions include independent suspected-infection anchors, earliest-evidence
 onset timestamps, a two-pathway Sepsis 3 composition, and a binary pulmonary
 dysfunction state rather than a reported tier.
 
+## Git milestone restore point
+
+Use the following commit message to mark the completion of Phase 4 / Clinical
+Definition 4 and the beginning of the Clinical Definition 5 milestone:
+
+```text
+milestone: complete Phase 4 and begin Clinical Definition 5
+
+Mark the Clinical Definition 4 milestone as complete and establish the
+starting point for the Clinical Definition 5 changes.
+```
+
+After creating that commit, attach an annotated tag to it:
+
+```bash
+git tag -a phase4-clinical-definition-4-complete -m "Phase 4 / Clinical Definition 4 completed"
+```
+
+Confirm that the tag points to the intended commit:
+
+```bash
+git show phase4-clinical-definition-4-complete
+```
+
+To inspect or run the repository exactly as it existed at that milestone:
+
+```bash
+git switch --detach phase4-clinical-definition-4-complete
+```
+
+This produces a detached `HEAD`. Do not make work that needs to be retained
+there without first creating a branch. To create a new branch from the saved
+milestone instead, use:
+
+```bash
+git switch -c revisit-phase4 phase4-clinical-definition-4-complete
+```
+
+After inspecting the tagged version, return to the main development branch
+with its actual branch name, for example:
+
+```bash
+git switch main
+```
+
+The annotated tag is the durable restore-point label. The commit and tag must
+still be created manually after verifying that the intended Phase 4 files—and
+no unrelated changes—are staged.
+
 ## Manual implementation TODOs
 
 ### 1. Add the new suspected-infection criterion
@@ -193,4 +242,3 @@ owner separately authorizes data or notebook inspection.
       implemented.
 - [ ] Focused tests added and passing.
 - [ ] Assistant review completed.
-

@@ -12,6 +12,7 @@ from .criteria import (
     SepsisDocumentationEventCriterion,
     SuspectedInfectionCriterion,
     SuspectedInfectionFlowsheetCriterion,
+    IndicationOfUseCriterion
 )
 
 
@@ -24,6 +25,7 @@ SUSPECTED_INFECTION_CRITERION_REGISTRY: dict[
     SuspectedInfectionCriterionName.CODE_SEPSIS: CodeSepsisCriterion,
     SuspectedInfectionCriterionName.SEPSIS_DOC_EVENT: SepsisDocumentationEventCriterion,
     SuspectedInfectionCriterionName.FLOWSHEET: SuspectedInfectionFlowsheetCriterion,
+    SuspectedInfectionCriterionName.INDICATION_OF_USE: IndicationOfUseCriterion
 }
 
 

@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+import os
 
 from src_strategy.data_ingest.dataloader_2 import DataLoader
 from src_strategy.configs.dataconfig import input_output_config_4, bp_config, data_config
@@ -122,7 +123,8 @@ def parse_run_mode() -> RunMode:
     return RunMode(arguments.run_mode)
 
 
-run_mode = parse_run_mode()
+# run_mode = parse_run_mode()
+run_mode = RunMode.DEVELOPMENT
 repository_root = Path(__file__).resolve().parent
 enforce_run_mode_preconditions(run_mode, repository_root)
 
@@ -158,17 +160,18 @@ if run_mode is RunMode.VERSIONED:
 setup_root_logger(log_dir=input_output_config_4.logger_dir)
 logger = get_logger(__name__)
 
-dl = DataLoader(
-    input_output_config_4,
-    data_config,
-    bp_config,
-    flowsheet_bounds_config,
-    lab_bounds_config,
-    bp_bounds_config,
-    encounter_exclusion_config=encounter_exclusion_config,
-)
+#===================================================== Data Loader ======================================================================#
+# dl = DataLoader(
+#     input_output_config_4,
+#     data_config,
+#     bp_config,
+#     flowsheet_bounds_config,
+#     lab_bounds_config,
+#     bp_bounds_config,
+#     encounter_exclusion_config=encounter_exclusion_config,
+# )
 
-df_all, df_encounters, df_encounter_exclusions = dl.load_data()
+# df_all, df_encounters, df_encounter_exclusions = dl.load_data()
 if bp_config.calculate_map:
     df_all_file_name = "df_all.parquet"
     df_all_no_collisions_file_name = "df_all_no_collisions.parquet"
@@ -178,42 +181,50 @@ else:
     df_all_no_collisions_file_name = "df_all_no_collisions_map_measured_only.parquet"
     df_aggregated_file_name = "df_aggregated_map_measured_only.parquet"
 
-save_df(df_all, input_output_config_4.output_path, df_all_file_name, logger, message=f"Data injestion & Preprocessing completed, and data is saved to {input_output_config_4.output_path+'/'+df_all_file_name}")
-save_df(df_encounters, input_output_config_4.output_path, "df_encounters.parquet", logger, message=f"Encounters data is saved to {input_output_config_4.output_path+'/df_encounters.parquet'}")
-save_df(
-    df_encounter_exclusions,
-    input_output_config_4.output_path,
-    "df_encounter_exclusions.parquet",
-    logger,
-    message="Encounter exclusion audit is saved",
-)
+# save_df(df_all, input_output_config_4.output_path, df_all_file_name, logger, message=f"Data injestion & Preprocessing completed, and data is saved to {input_output_config_4.output_path+'/'+df_all_file_name}")
+# save_df(df_encounters, input_output_config_4.output_path, "df_encounters.parquet", logger, message=f"Encounters data is saved to {input_output_config_4.output_path+'/df_encounters.parquet'}")
+# save_df(
+#     df_encounter_exclusions,
+#     input_output_config_4.output_path,
+#     "df_encounter_exclusions.parquet",
+#     logger,
+#     message="Encounter exclusion audit is saved",
+# )
+#===================================================== Data Loader ======================================================================#
 
 # df_all = load_df(input_output_config_4.output_path, df_all_file_name)
 # df_encounters = load_df(input_output_config_4.output_path, "df_encounters.parquet")
 
+#===================================================== Resolve Collisions & Build Backbone ==========================================================#
 
 # Preserve measured MAP as its own source event. Systolic/diastolic blood
 # pressure and measured MAP are resolved independently before aggregation, so
 # no MAP grouper normalization is performed here.
 # Keep procedure-order lactate distinct from resulted lab lactate.
-df_all = df_all.with_columns(
-    pl.when(
-        (pl.col(collision_config.grouper_col) == "Lactate")&
-        (pl.col(collision_config.type_col) == "Procedure Order")
-    ).then(
-        pl.lit('Lactate-Procedure-Order')
-    ).otherwise(pl.col(collision_config.grouper_col)).alias(collision_config.grouper_col)
-)
-rc = ResolveCollision(collision_config, input_output_config_4)
-df_all_no_collisions = rc.resolve(df_all)
-df_pf_events = PFRatioBuilder(pf_config).build(df_all_no_collisions)
-backbone = df_all_no_collisions.select([collision_config.encounter_col, collision_config.event_dt_col]).unique().sort(collision_config.encounter_col, collision_config.event_dt_col)
-save_df(df_all_no_collisions, input_output_config_4.output_path, df_all_no_collisions_file_name, logger,
-         message=f"Handling numerical value collisions completed, and data is saved to {input_output_config_4.output_path+'/'+df_all_no_collisions_file_name}")
-save_df(backbone, input_output_config_4.output_path, "backbone.parquet", logger,
-         message=f"Backbone (unique encounter, event_dt) is saved to {input_output_config_4.output_path+'/backbone.parquet'}")
+# df_all = df_all.with_columns(
+#     pl.when(
+#         (pl.col(collision_config.grouper_col) == "Lactate")&
+#         (pl.col(collision_config.type_col) == "Procedure Order")
+#     ).then(
+#         pl.lit('Lactate-Procedure-Order')
+#     ).otherwise(pl.col(collision_config.grouper_col)).alias(collision_config.grouper_col)
+# )
+# rc = ResolveCollision(collision_config, input_output_config_4)
+# df_all_no_collisions = rc.resolve(df_all)
+# df_pf_events = PFRatioBuilder(pf_config).build(df_all_no_collisions)
+# backbone = df_all_no_collisions.select([collision_config.encounter_col, collision_config.event_dt_col]).unique().sort(collision_config.encounter_col, collision_config.event_dt_col)
+# save_df(df_all_no_collisions, input_output_config_4.output_path, df_all_no_collisions_file_name, logger,
+#          message=f"Handling numerical value collisions completed, and data is saved to {input_output_config_4.output_path+'/'+df_all_no_collisions_file_name}")
+# save_df(backbone, input_output_config_4.output_path, "backbone.parquet", logger,
+#          message=f"Backbone (unique encounter, event_dt) is saved to {input_output_config_4.output_path+'/backbone.parquet'}")
+#===================================================== Resolve Collisions & Build Backbone ================================================================#
+
 # df_all_no_collisions = load_df(input_output_config_4.output_path, df_all_no_collisions_file_name)
 # backbone = load_df(input_output_config_4.output_path, "backbone.parquet")
+
+df_all_no_collisions = load_df(input_output_config_4.output_path, df_all_no_collisions_file_name)
+# backbone = load_df(input_output_config_4.output_path, "backbone.parquet")
+
 
 suspected_infection_pipeline = build_suspected_infection_pipeline(
     suspected_infection_config
@@ -221,13 +232,13 @@ suspected_infection_pipeline = build_suspected_infection_pipeline(
 df_suspected_infection = suspected_infection_pipeline.process(
     df_all_no_collisions
 )
-save_df(
-    df_suspected_infection,
-    input_output_config_4.output_path,
-    "df_suspected_infection.parquet",
-    logger,
-    message="Suspected-infection detection completed",
-)
+# save_df(
+#     df_suspected_infection,
+#     input_output_config_4.output_path,
+#     "df_suspected_infection.parquet",
+#     logger,
+#     message="Suspected-infection detection completed",
+# )
 
 # df_suspected_infection = load_df(
 #     input_output_config_4.output_path,

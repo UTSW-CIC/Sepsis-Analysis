@@ -755,6 +755,43 @@ class SepsisDocumentationEventCriterion(SuspectedInfectionCriterion):
         )
 
 
+class IndicationOfUseCriterion(SuspectedInfectionCriterion):
+    def detect(self, df: pl.DataFrame) -> pl.DataFrame:
+        config = self.config.indication_of_use_config
+        events = (
+            df
+            .filter(
+                (pl.col(self.config.event_name_col) == config.event_name_val)
+                &
+                (pl.col(self.config.raw_val_col).is_in(config.qualifying_values))
+            )
+            .select(
+                self.config.encounter_col,
+                pl.col(self.config.event_dt_col).alias("_event_dt"),
+            )
+            .unique()
+            .sort(by=[self.config.encounter_col, '_event_dt'])
+            .with_columns(
+                (
+                    pl.lit(f"{config.long_value}:")
+                    + pl.int_range(1, pl.len() + 1)
+                    .over(self.config.encounter_col)
+                    .cast(pl.String)
+                ).alias("_infection_episode_id"),
+                pl.col("_event_dt").alias("_infect_dt"),
+                pl.col("_event_dt").alias("_criterion_met_dt"),
+            )
+            
+        )
+
+        return self._long_rows(
+            events,
+            "_event_dt",
+            config.datetime_col,
+            config.long_value
+        )
+
+
 class SuspectedInfectionFlowsheetCriterion(SuspectedInfectionCriterion):
     def detect(self, df: pl.DataFrame) -> pl.DataFrame:
         config = self.config.suspected_infection_flowsheet_config

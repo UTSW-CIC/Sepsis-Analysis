@@ -12,19 +12,20 @@ class SuspectedInfectionCriterionName(str, Enum):
     CODE_SEPSIS = "code_sepsis"
     SEPSIS_DOC_EVENT = "sepsis_doc_event"
     FLOWSHEET = "flowsheet"
+    INDICATION_OF_USE = "indication_of_use"
 
 
 class AntibioticBloodCultureConfig(BaseModel):
     # antibiotic_type_prefix: str = "IV Antibiotics"
     antibiotic_grouper: List[str] = Field(
         default_factory=lambda: [
-            "Antibiotics",
+            # "Antibiotics",  # Decided to be excluded on Monday 11/30/2026 (NON IV antibiotics) 
             "IV Antibiotics",
             "IV Antibiotics - First",
             "IV Antibiotics - Confirmed Infection",
             "IV Antibiotics - Single",
             "IV Antibiotics - Last",
-            "Sepsis Antibiotics Ordered Event",
+            # "Sepsis Antibiotics Ordered Event", # Decided to be excluded on Monday 11/30/2026 (NON IV antibiotics) 
         ]
     )
     antibiotic_excluded_type_prefixes: List[str] = Field(
@@ -44,7 +45,6 @@ class AntibioticBloodCultureConfig(BaseModel):
 
 
 class LactateBloodCultureConfig(BaseModel):
-    lactate_grouper_val: str = "Lactate"
     lactate_order_type: str = "Procedure Order"
     lactate_order_grouper_val: str = "Lab"
     lactate_order_event_names: List[str] = Field(
@@ -54,7 +54,9 @@ class LactateBloodCultureConfig(BaseModel):
             "LACTATE (LACTIC ACID) POC ISTAT",
         ]
     )
+
     lactate_result_type: str = "Lab Results"
+    lactate_grouper_val: str = "Lactate"
 
     tolerance_minutes: int = 6 * 60
     minimum_culture_orders: int = Field(default=2, ge=2)
@@ -102,6 +104,18 @@ class SuspectedInfectionFlowsheetConfig(BaseModel):
     long_value: str = "FLOWSHEET_SUSPECTED_INFECTION"
 
 
+class IndicationOfUseConfig(BaseModel):
+    event_name_val: str = "Indication of Use"
+    qualifying_values: List[str] = Field(
+        default_factory=lambda :[
+            "Empiric Therapy",
+            "Culture-Driven Therapy"
+        ]
+    )
+    datetime_col: str = "first_ev_time_indicationofuse"
+    long_value: str = "INDICATION_OF_USE"
+
+
 class SuspectedInfectionConfig(DataConfig):
     blood_culture_groupers: List[str] = Field(
         default_factory=lambda: [
@@ -144,6 +158,10 @@ class SuspectedInfectionConfig(DataConfig):
     )
     suspected_infection_flowsheet_config: SuspectedInfectionFlowsheetConfig = Field(
         default_factory=SuspectedInfectionFlowsheetConfig
+    )
+
+    indication_of_use_config: IndicationOfUseConfig = Field(
+        default_factory=IndicationOfUseConfig
     )
 
     selected: List[SuspectedInfectionCriterionName] = Field(
@@ -227,6 +245,7 @@ class SuspectedInfectionConfig(DataConfig):
             self.sepsis_doc_event_config.datetime_col,
             self.suspected_infection_flowsheet_config.datetime_col,
             self.culture_result_datetime_col,
+            self.indication_of_use_config.datetime_col
         ]
 
 
