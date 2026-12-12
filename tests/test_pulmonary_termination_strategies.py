@@ -50,7 +50,7 @@ def test_raw_termination_strategies_recognize_documented_signals() -> None:
     result = build_pulmonary_raw_termination_pipeline().process(source)
 
     assert result["pulmonary_termination_flag"].to_list() == (
-        [1] * 8 + [0] * 3
+        [1] * 6 + [0, 1, 0, 0, 0]
     )
     assert result.select(source.columns).equals(source)
 

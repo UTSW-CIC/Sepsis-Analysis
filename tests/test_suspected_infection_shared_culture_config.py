@@ -111,7 +111,7 @@ def test_antibiotic_order_is_anchor_and_administration_controls_pairing() -> Non
     ]
 
 
-def test_culture_before_antibiotic_and_multiple_cultures_form_one_episode() -> None:
+def test_culture_before_antibiotic_and_multiple_cultures_form_distinct_anchors() -> None:
     administration_time = datetime(2026, 1, 4, 12)
     order_time = administration_time - timedelta(hours=1)
     earlier_culture_time = administration_time - timedelta(hours=72)
@@ -153,14 +153,26 @@ def test_culture_before_antibiotic_and_multiple_cultures_form_one_episode() -> N
 
     result = build_suspected_infection_pipeline(config).process(events)
 
-    assert result.height == 3
-    assert result["infection_episode_id"].n_unique() == 1
-    assert result.filter(pl.col("criterion") == "iv_dt").height == 1
+    assert result.height == 4
+    assert result["infection_association_id"].n_unique() == 2
+    assert result["infection_episode_id"].n_unique() == 3
+    assert result.filter(pl.col("criterion") == "iv_dt").height == 2
     assert result.filter(pl.col("criterion") == "culture_dt").height == 2
-    assert result["infect_dt"].unique().to_list() == [earlier_culture_time]
-    assert result["criterion_met_dt"].unique().to_list() == [
-        administration_time
-    ]
+    assert set(result["infect_dt"].unique().to_list()) == {
+        earlier_culture_time,
+        order_time,
+        later_culture_time,
+    }
+    assert set(result["criterion_met_dt"].unique().to_list()) == {
+        administration_time,
+        later_culture_time,
+    }
+    assert set(
+        result["association_criterion_met_dt"].unique().to_list()
+    ) == {
+        administration_time,
+        later_culture_time,
+    }
     assert set(result["evidence_dt"].to_list()) == {
         order_time,
         earlier_culture_time,
@@ -211,7 +223,7 @@ def test_unlinked_order_does_not_qualify_but_administration_falls_back() -> None
     ]
 
 
-def test_unlinked_administration_uses_first_event_id_timestamp() -> None:
+def test_administration_without_order_uses_administration_timestamp() -> None:
     first_event_time = datetime(2026, 1, 1, 8)
     administration_time = first_event_time + timedelta(hours=2)
     culture_time = administration_time + timedelta(hours=1)
@@ -248,20 +260,23 @@ def test_unlinked_administration_uses_first_event_id_timestamp() -> None:
 
     result = build_suspected_infection_pipeline(config).process(events)
 
-    assert result["infect_dt"].to_list() == [first_event_time] * 2
+    assert set(result["infect_dt"].to_list()) == {
+        administration_time,
+        culture_time,
+    }
     assert result["evidence_dt"].to_list() == [
-        first_event_time,
+        administration_time,
         culture_time,
     ]
     assert result["criterion_met_dt"].to_list() == [culture_time] * 2
-    assert result["infection_episode_id"].n_unique() == 1
+    assert result["infection_episode_id"].n_unique() == 2
     assert result["admin_dt"].to_list() == [
         administration_time,
         administration_time,
     ]
     assert result["infect_dt_source"].to_list() == [
-        "event_id_first_event",
-        "event_id_first_event",
+        "administration_fallback",
+        "administration_fallback",
     ]
 
 
@@ -286,7 +301,10 @@ def test_null_event_id_administration_uses_its_own_timestamp() -> None:
 
     result = build_suspected_infection_pipeline(config).process(events)
 
-    assert result["infect_dt"].to_list() == [administration_time] * 2
+    assert set(result["infect_dt"].to_list()) == {
+        administration_time,
+        culture_time,
+    }
     assert result["evidence_dt"].to_list() == [
         administration_time,
         culture_time,
@@ -457,8 +475,12 @@ def test_lactate_order_time_controls_pairing_and_result_is_metadata() -> None:
     )
 
     assert result["EncounterEpicCsn"].unique().to_list() == [2]
-    assert lactate_row["infect_dt"] == order_time - timedelta(hours=1)
-    assert result["infect_dt"].n_unique() == 1
+    assert lactate_row["infect_dt"] == order_time
+    assert set(result["infect_dt"].unique().to_list()) == {
+        order_time - timedelta(hours=1),
+        order_time,
+        order_time + timedelta(hours=1),
+    }
     assert result["criterion_met_dt"].unique().to_list() == [
         order_time + timedelta(hours=1)
     ]

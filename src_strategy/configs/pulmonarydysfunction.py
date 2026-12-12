@@ -11,6 +11,7 @@ class PulmonaryStartCriterionName(str, Enum):
     VENT_DOCUMENTATION = "vent_documentation"
     VENT_ON_OFF = "vent_on_off"
     MECHANICAL_O2 = "mechanical_o2"
+    HIGH_FLOW_O2 = "high_flow_o2"
     PF_RATIO = "pf_ratio"
 
 
@@ -146,21 +147,27 @@ class O2DeliveryConfig(BaseModel):
             "NPPV/NIV",
         ]
     )
-    termination_groupers: list[str] = Field(
-        default_factory=lambda: [
-            "O2 Delivery Nasal Cannula",
-            "O2 Delivery Simple Face Mask",
-            "O2 Delivery Room Air",
-        ]
+    daytime_limited_values: list[str] = Field(
+        default_factory=lambda: ["BiPAP", "CPAP"]
     )
-    high_flow_termination_grouper: str = "O2 Delivery High-Flow"
-    high_flow_termination_values: list[str] = Field(
+    daytime_start_hour: int = 8
+    daytime_end_hour: int = 20
+    nighttime_minimum_duration_hours: float = 24.0
+    high_flow_grouper: str = "O2 Delivery High-Flow"
+    high_flow_start_values: list[str] = Field(
         default_factory=lambda: [
             "high-flow nasal cannula",
             "high-flow nasal cannula;heated",
             "high-flow nasal cannula;humidified",
             "humidified;high-flow nasal cannula",
             "high-flow mask",
+        ]
+    )
+    termination_groupers: list[str] = Field(
+        default_factory=lambda: [
+            "O2 Delivery Nasal Cannula",
+            "O2 Delivery Simple Face Mask",
+            "O2 Delivery Room Air",
         ]
     )
     non_rebreather_termination_grouper: str = (
@@ -174,15 +181,31 @@ class O2DeliveryConfig(BaseModel):
         ]
     )
     start_flag_col: str = "mechanical_o2_start_flag"
+    high_flow_start_flag_col: str = "high_flow_o2_start_flag"
     termination_flag_col: str = "o2_delivery_termination_flag"
 
     @property
     def all_termination_groupers(self) -> list[str]:
         return [
             *self.termination_groupers,
-            self.high_flow_termination_grouper,
             self.non_rebreather_termination_grouper,
         ]
+
+    @model_validator(mode="after")
+    def validate_start_constraints(self) -> "O2DeliveryConfig":
+        if not set(self.daytime_limited_values).issubset(
+            self.mechanical_start_values
+        ):
+            raise ValueError(
+                "daytime-limited O2 values must also be mechanical starts"
+            )
+        if not 0 <= self.daytime_start_hour < self.daytime_end_hour <= 24:
+            raise ValueError("daytime hours must define a valid daily interval")
+        if self.nighttime_minimum_duration_hours <= 0:
+            raise ValueError(
+                "nighttime minimum support duration must be positive"
+            )
+        return self
 
 
 class ExcludedEncounterConfig(BaseModel):

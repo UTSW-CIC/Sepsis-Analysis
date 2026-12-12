@@ -10,6 +10,7 @@ from ...configs.pulmonarydysfunction import (
 )
 from ...pipeline import Pipeline
 from .criteria import (
+    HighFlowO2StartCriterion,
     MechanicalO2StartCriterion,
     PFRatioStartCriterion,
     PFRatioTerminationCriterion,
@@ -55,6 +56,7 @@ RAW_START_CRITERION_REGISTRY = {
     ),
     PulmonaryStartCriterionName.VENT_ON_OFF: VentOnOffStartCriterion,
     PulmonaryStartCriterionName.MECHANICAL_O2: MechanicalO2StartCriterion,
+    PulmonaryStartCriterionName.HIGH_FLOW_O2: HighFlowO2StartCriterion,
 }
 
 PF_START_CRITERION_REGISTRY = {

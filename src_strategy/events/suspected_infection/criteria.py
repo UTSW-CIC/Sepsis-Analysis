@@ -23,8 +23,11 @@ class SuspectedInfectionCriterion(ABC):
         criterion_value: str,
         long_value: str,
         infection_episode_id_col: str = "_infection_episode_id",
+        infection_association_id_col: str | None = None,
+        evidence_event_id_col: str | None = None,
         infection_datetime_col: str = "_infect_dt",
         criterion_met_datetime_col: str = "_criterion_met_dt",
+        association_criterion_met_datetime_col: str | None = None,
         administration_datetime_col: str | None = None,
         antibiotic_time_source_col: str | None = None,
         culture_result_datetime_col: str | None = None,
@@ -64,20 +67,40 @@ class SuspectedInfectionCriterion(ABC):
             if lactate_result_value_col is not None
             else pl.lit(None, dtype=pl.Float64)
         )
+        association_id = (
+            pl.col(infection_association_id_col)
+            if infection_association_id_col is not None
+            else pl.col(infection_episode_id_col)
+        )
+        evidence_event_id = (
+            pl.col(evidence_event_id_col).cast(pl.String)
+            if evidence_event_id_col is not None
+            else pl.lit(None, dtype=pl.String)
+        )
+        association_criterion_met_datetime = (
+            pl.col(association_criterion_met_datetime_col)
+            if association_criterion_met_datetime_col is not None
+            else pl.col(criterion_met_datetime_col)
+        )
         return df.select(
             pl.col(self.config.encounter_col),
             pl.col(infection_episode_id_col).alias(
                 self.config.infection_episode_id_col
             ),
+            association_id.alias(self.config.infection_association_id_col),
             pl.lit(criterion_value).alias(self.config.variable_name_col),
             pl.col(infection_datetime_col).alias(self.config.value_name_dt_col),
             pl.col(criterion_met_datetime_col).alias(
                 self.config.criterion_met_datetime_col
             ),
+            association_criterion_met_datetime.alias(
+                self.config.association_criterion_met_datetime_col
+            ),
             pl.col(evidence_datetime_col).alias(
                 self.config.evidence_datetime_col
             ),
             pl.lit(long_value).alias(self.config.value_type_col),
+            evidence_event_id.alias(self.config.evidence_event_id_col),
             admin_datetime.alias(configured_admin_col),
             antibiotic_time_source.alias(
                 antibiotic_config.antibiotic_time_source_col
@@ -111,7 +134,13 @@ class SuspectedInfectionCriterion(ABC):
             )
             .drop_nulls(["_encounter", "_culture_dt"])
             .unique()
-            .sort("_encounter", "_culture_dt", "_culture_name")
+            .sort(
+                "_encounter",
+                "_culture_dt",
+                "_culture_name",
+                "_culture_id",
+                nulls_last=True,
+            )
         )
         linked_orders = (
             orders.filter(pl.col("_culture_id").is_not_null())
@@ -255,7 +284,13 @@ class SuspectedInfectionCriterion(ABC):
             )
             .drop_nulls(["_encounter", "_lactate_dt"])
             .unique()
-            .sort("_encounter", "_lactate_dt", "_lactate_name")
+            .sort(
+                "_encounter",
+                "_lactate_dt",
+                "_lactate_name",
+                "_lactate_id",
+                nulls_last=True,
+            )
         )
         linked_orders = (
             orders.filter(pl.col("_lactate_id").is_not_null())
@@ -366,47 +401,19 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             .group_by(self.config.encounter_col, self.config.event_id)
             .agg(pl.col(self.config.event_dt_col).min().alias("_order_dt"))
         )
-        first_event_by_id = (
-            df.select(
-                self.config.encounter_col,
-                self.config.event_id,
-                self.config.event_dt_col,
-            )
-            .drop_nulls(
-                [
-                    self.config.encounter_col,
-                    self.config.event_id,
-                    self.config.event_dt_col,
-                ]
-            )
-            .group_by(self.config.encounter_col, self.config.event_id)
-            .agg(
-                pl.col(self.config.event_dt_col)
-                .min()
-                .alias("_event_id_first_dt")
-            )
-        )
         linked_antibiotics = (
             linked_administrations.join(
-                first_event_by_id,
-                on=[self.config.encounter_col, self.config.event_id],
-                how="inner",
-                validate="1:1",
-            )
-            .join(
                 orders,
                 on=[self.config.encounter_col, self.config.event_id],
                 how="left",
                 validate="1:1",
             )
             .with_columns(
-                pl.coalesce("_order_dt", "_event_id_first_dt").alias(
+                pl.coalesce("_order_dt", "_admin_dt").alias(
                     "_antibiotic_dt"
                 ),
                 pl.when(pl.col("_order_dt").is_not_null())
                 .then(pl.lit("medication_order"))
-                .when(pl.col("_event_id_first_dt") < pl.col("_admin_dt"))
-                .then(pl.lit("event_id_first_event"))
                 .otherwise(pl.lit("administration_fallback"))
                 .alias("_infect_dt_source"),
             )
@@ -430,12 +437,25 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                 "_antibiotic_id",
             )
             .with_columns(
-                (
-                    pl.lit(f"{config.long_value}:")
-                    + pl.int_range(1, pl.len() + 1)
-                    .over("_encounter")
-                    .cast(pl.String)
-                ).alias("_infection_episode_id")
+                pl.int_range(1, pl.len() + 1)
+                .over("_encounter")
+                .alias("_antibiotic_key")
+            )
+            .with_columns(
+                pl.when(pl.col("_antibiotic_id").is_not_null())
+                .then(
+                    pl.concat_str(
+                        pl.lit(f"{config.long_value}:ANTIBIOTIC:EVENT:"),
+                        pl.col("_antibiotic_id").cast(pl.String),
+                    )
+                )
+                .otherwise(
+                    pl.concat_str(
+                        pl.lit(f"{config.long_value}:ANTIBIOTIC:ROW:"),
+                        pl.col("_antibiotic_key").cast(pl.String),
+                    )
+                )
+                .alias("_infection_episode_id")
             )
         )
         cultures = self._culture_orders_with_results(df)
@@ -452,24 +472,26 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                     a._antibiotic_dt,
                     a._admin_dt,
                     a._infect_dt_source,
-                    a._infection_episode_id,
+                    a._infection_episode_id AS _antibiotic_anchor_id,
                     c._culture_key,
                     c._culture_id,
                     c._culture_dt,
                     c._culture_result_dt,
                     c._culture_result_status,
-                    LEAST(
-                        a._antibiotic_dt,
-                        MIN(c._culture_dt) OVER (
-                            PARTITION BY a._encounter, a._infection_episode_id
+                    CASE
+                        WHEN c._culture_id IS NOT NULL THEN CONCAT(
+                            '{config.long_value}:CULTURE:EVENT:',
+                            CAST(c._culture_id AS VARCHAR)
                         )
-                    ) AS _infect_dt,
+                        ELSE CONCAT(
+                            '{config.long_value}:CULTURE:ROW:',
+                            CAST(c._culture_key AS VARCHAR)
+                        )
+                    END AS _culture_anchor_id,
                     GREATEST(
                         a._admin_dt,
-                        MIN(c._culture_dt) OVER (
-                            PARTITION BY a._encounter, a._infection_episode_id
-                        )
-                    ) AS _criterion_met_dt
+                        c._culture_dt
+                    ) AS _association_criterion_met_dt
                 FROM antibiotics AS a
                 INNER JOIN cultures AS c
                     ON a._encounter = c._encounter
@@ -479,17 +501,43 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                         + INTERVAL '{after_minutes} minutes'
             """).pl()
 
-        chosen_pair = pairs.rename({"_encounter": self.config.encounter_col})
-        antibiotic_rows = self._long_rows(
-            chosen_pair.unique(
-                subset=[
+        chosen_pair = (
+            pairs.rename({"_encounter": self.config.encounter_col})
+            .with_columns(
+                pl.concat_str(
+                    "_antibiotic_anchor_id",
+                    "_culture_anchor_id",
+                    separator="::",
+                ).alias("_association_id"),
+                pl.col("_association_criterion_met_dt")
+                .min()
+                .over(
                     self.config.encounter_col,
-                    "_infection_episode_id",
-                ]
-            ),
+                    "_antibiotic_anchor_id",
+                )
+                .alias("_antibiotic_criterion_met_dt"),
+                pl.col("_association_criterion_met_dt")
+                .min()
+                .over(
+                    self.config.encounter_col,
+                    "_culture_anchor_id",
+                )
+                .alias("_culture_criterion_met_dt"),
+            )
+        )
+        antibiotic_rows = self._long_rows(
+            chosen_pair,
             "_antibiotic_dt",
             config.antibiotic_datetime_col,
             config.long_value,
+            infection_episode_id_col="_antibiotic_anchor_id",
+            infection_association_id_col="_association_id",
+            evidence_event_id_col="_antibiotic_id",
+            infection_datetime_col="_antibiotic_dt",
+            criterion_met_datetime_col="_antibiotic_criterion_met_dt",
+            association_criterion_met_datetime_col=(
+                "_association_criterion_met_dt"
+            ),
             administration_datetime_col="_admin_dt",
             antibiotic_time_source_col="_infect_dt_source",
         )
@@ -498,6 +546,14 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             "_culture_dt",
             config.blood_culture_datetime_col,
             config.long_value,
+            infection_episode_id_col="_culture_anchor_id",
+            infection_association_id_col="_association_id",
+            evidence_event_id_col="_culture_id",
+            infection_datetime_col="_culture_dt",
+            criterion_met_datetime_col="_culture_criterion_met_dt",
+            association_criterion_met_datetime_col=(
+                "_association_criterion_met_dt"
+            ),
             administration_datetime_col="_admin_dt",
             antibiotic_time_source_col="_infect_dt_source",
             culture_result_datetime_col="_culture_result_dt",
@@ -510,12 +566,20 @@ class LactateCultureCriterion(SuspectedInfectionCriterion):
     def detect(self, df: pl.DataFrame) -> pl.DataFrame:
         config = self.config.lactate_culture_config
         lactates = self._lactate_orders_with_results(df).with_columns(
-            (
-                pl.lit(f"{config.long_value}:")
-                + pl.int_range(1, pl.len() + 1)
-                .over("_encounter")
-                .cast(pl.String)
-            ).alias("_infection_episode_id")
+            pl.when(pl.col("_lactate_id").is_not_null())
+            .then(
+                pl.concat_str(
+                    pl.lit(f"{config.long_value}:LACTATE:EVENT:"),
+                    pl.col("_lactate_id").cast(pl.String),
+                )
+            )
+            .otherwise(
+                pl.concat_str(
+                    pl.lit(f"{config.long_value}:LACTATE:ROW:"),
+                    pl.col("_lactate_key").cast(pl.String),
+                )
+            )
+            .alias("_infection_episode_id")
         )
         cultures = self._culture_orders_with_results(df)
 
@@ -529,11 +593,13 @@ class LactateCultureCriterion(SuspectedInfectionCriterion):
                     SELECT
                         l._encounter,
                         l._lactate_key,
+                        l._lactate_id,
                         l._lactate_dt,
                         l._lactate_result_dt,
                         l._lactate_result_value,
                         l._infection_episode_id,
                         c._culture_key,
+                        c._culture_id,
                         c._culture_dt,
                         c._culture_name,
                         c._culture_result_dt,
@@ -566,19 +632,27 @@ class LactateCultureCriterion(SuspectedInfectionCriterion):
                 SELECT
                     matches._encounter,
                     matches._lactate_key,
+                    matches._lactate_id,
                     matches._lactate_dt,
                     matches._lactate_result_dt,
                     matches._lactate_result_value,
-                    matches._infection_episode_id,
+                    matches._infection_episode_id AS _lactate_anchor_id,
                     matches._culture_key,
+                    matches._culture_id,
                     matches._culture_dt,
                     matches._culture_name,
                     matches._culture_result_dt,
                     matches._culture_result_status,
-                    LEAST(
-                        matches._lactate_dt,
-                        qualifying_episodes._first_culture_dt
-                    ) AS _infect_dt,
+                    CASE
+                        WHEN matches._culture_id IS NOT NULL THEN CONCAT(
+                            '{config.long_value}:CULTURE:EVENT:',
+                            CAST(matches._culture_id AS VARCHAR)
+                        )
+                        ELSE CONCAT(
+                            '{config.long_value}:CULTURE:ROW:',
+                            CAST(matches._culture_key AS VARCHAR)
+                        )
+                    END AS _culture_anchor_id,
                     GREATEST(
                         matches._lactate_dt,
                         qualifying_episodes._criterion_culture_dt
@@ -651,16 +725,48 @@ class LactateCultureCriterion(SuspectedInfectionCriterion):
             #         matches._culture_name NULLS LAST
             # """).pl()
 
-        chosen_matches = chosen_matches.rename(
-            {"_encounter": self.config.encounter_col}
+        chosen_matches = (
+            chosen_matches.rename(
+                {"_encounter": self.config.encounter_col}
+            )
+            .with_columns(
+                pl.concat_str(
+                    "_lactate_anchor_id",
+                    "_culture_anchor_id",
+                    separator="::",
+                ).alias("_association_id"),
+                pl.col("_criterion_met_dt").alias(
+                    "_association_criterion_met_dt"
+                ),
+                pl.col("_criterion_met_dt")
+                .min()
+                .over(
+                    self.config.encounter_col,
+                    "_lactate_anchor_id",
+                )
+                .alias("_lactate_criterion_met_dt"),
+                pl.col("_criterion_met_dt")
+                .min()
+                .over(
+                    self.config.encounter_col,
+                    "_culture_anchor_id",
+                )
+                .alias("_culture_criterion_met_dt"),
+            )
         )
         lactate_rows = self._long_rows(
-            chosen_matches.unique(
-                subset=[self.config.encounter_col, "_lactate_key"]
-            ),
+            chosen_matches,
             "_lactate_dt",
             config.lactate_datetime_col,
             config.long_value,
+            infection_episode_id_col="_lactate_anchor_id",
+            infection_association_id_col="_association_id",
+            evidence_event_id_col="_lactate_id",
+            infection_datetime_col="_lactate_dt",
+            criterion_met_datetime_col="_lactate_criterion_met_dt",
+            association_criterion_met_datetime_col=(
+                "_association_criterion_met_dt"
+            ),
             lactate_result_datetime_col="_lactate_result_dt",
             lactate_result_value_col="_lactate_result_value",
         )
@@ -669,6 +775,14 @@ class LactateCultureCriterion(SuspectedInfectionCriterion):
             "_culture_dt",
             config.blood_culture_datetime_col,
             config.long_value,
+            infection_episode_id_col="_culture_anchor_id",
+            infection_association_id_col="_association_id",
+            evidence_event_id_col="_culture_id",
+            infection_datetime_col="_culture_dt",
+            criterion_met_datetime_col="_culture_criterion_met_dt",
+            association_criterion_met_datetime_col=(
+                "_association_criterion_met_dt"
+            ),
             culture_result_datetime_col="_culture_result_dt",
             culture_result_status_col="_culture_result_status",
         )

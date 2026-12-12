@@ -72,7 +72,7 @@ class RespiratoryRateCriterion(_SIRSCriterion):
         if self.input_col not in available:
             return [self._missing_input_expression()]
         return [
-            pl.when(pl.col(self.input_col) > self.config.resp_upper_threshold)
+            pl.when(pl.col(self.input_col) >= self.config.resp_upper_threshold)
             .then(pl.lit(1, dtype=pl.Int8))
             .otherwise(pl.lit(None, dtype=pl.Int8))
             .alias(self.flag_col)

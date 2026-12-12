@@ -228,22 +228,12 @@ def test_pf_ratio_recovery_terminates_state_when_explicitly_enabled() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("grouper", "value"),
-    [
-        ("O2 Delivery High-Flow", "high-flow nasal cannula"),
-        ("O2 Delivery Non-Rebreather Mask", "nonrebreather mask"),
-    ],
-)
-def test_tier_3_and_tier_4_support_terminate_state(
-    grouper: str,
-    value: str,
-) -> None:
+def test_non_rebreather_support_terminates_state() -> None:
     events = _events(
         [
             (1, 0, "Unrelated", None),
             (1, 1, "Vent on Documentation", None),
-            (1, 2, grouper, value),
+            (1, 2, "O2 Delivery Non-Rebreather Mask", "nonrebreather mask"),
             (1, 3, "Unrelated", None),
         ]
     )
@@ -256,6 +246,91 @@ def test_tier_3_and_tier_4_support_terminate_state(
         ["vent_documentation_start"],
         ["o2_delivery_termination"],
     ]
+
+
+def test_high_flow_starts_and_does_not_terminate_pulmonary_state() -> None:
+    events = _events(
+        [
+            (1, 0, "Unrelated", None),
+            (1, 1, "O2 Delivery High-Flow", "high-flow nasal cannula"),
+            (1, 2, "O2 Delivery High-Flow", "high-flow mask"),
+            (1, 3, "Unrelated", None),
+        ]
+    )
+
+    segments = build_pulmonary_state_segments(events, _pf_events([]))
+
+    assert segments["pulmonary_dysfunction_flag"].to_list() == [None, 1, 1]
+    assert segments["pulmonary_transition_type"].to_list() == [
+        None,
+        ["high_flow_o2_start"],
+        ["high_flow_o2_start"],
+    ]
+
+
+def test_nighttime_bipap_starts_at_exactly_24_hours_if_uninterrupted() -> None:
+    events = _events(
+        [
+            (1, 19, "Unrelated", None),
+            (1, 20, "O2 Delivery Mechanical Ventilation", "BiPAP"),
+            (1, 43.99, "Unrelated", None),
+            (1, 44, "Unrelated", None),
+            (1, 46, "Unrelated", None),
+        ]
+    )
+
+    timeline = build_pulmonary_state_timeline(events, _pf_events([]))
+
+    threshold = timeline.filter(
+        pl.col("pulmonary_state_time") == START + timedelta(hours=44)
+    )
+    assert threshold["pulmonary_dysfunction_flag"].to_list() == [1]
+    assert threshold["pulmonary_transition_type"].to_list() == [[
+        "bipap_cpap_24h_start"
+    ]]
+    assert threshold["pulmonary_transition_event_ids"].to_list() == [[101]]
+
+
+def test_nighttime_cpap_does_not_qualify_if_terminated_before_24_hours() -> None:
+    events = _events(
+        [
+            (1, 19, "Unrelated", None),
+            (1, 20, "O2 Delivery Mechanical Ventilation", "CPAP"),
+            (1, 43, "O2 Delivery Room Air", None),
+            (1, 46, "Unrelated", None),
+        ]
+    )
+
+    timeline = build_pulmonary_state_timeline(events, _pf_events([]))
+
+    assert "bipap_cpap_24h_start" not in {
+        transition_type
+        for types in timeline["pulmonary_transition_type"].drop_nulls()
+        for transition_type in types
+    }
+
+
+def test_termination_at_24_hours_retains_start_evidence_but_wins_state() -> None:
+    events = _events(
+        [
+            (1, 19, "Unrelated", None),
+            (1, 20, "O2 Delivery Mechanical Ventilation", "BiPAP"),
+            (1, 44, "O2 Delivery Room Air", None),
+            (1, 46, "Unrelated", None),
+        ]
+    )
+
+    timeline = build_pulmonary_state_timeline(events, _pf_events([]))
+    threshold = timeline.filter(
+        pl.col("pulmonary_state_time") == START + timedelta(hours=44)
+    )
+
+    assert threshold["pulmonary_dysfunction_flag"].to_list() == [0]
+    assert threshold["pulmonary_transition_type"].to_list() == [[
+        "bipap_cpap_24h_start",
+        "o2_delivery_termination",
+    ]]
+    assert threshold["pulmonary_transition_event_ids"].to_list() == [[101, 102]]
 
 
 def test_pf_ratio_exactly_200_creates_no_transition() -> None:

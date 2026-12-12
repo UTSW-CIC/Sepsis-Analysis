@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import polars as pl
 import pytest
 
@@ -22,6 +24,13 @@ def test_raw_start_strategies_recognize_all_documented_signals() -> None:
         "CPAP",
         "NPPV/NIV",
     ]
+    high_flow_values = [
+        "high-flow nasal cannula",
+        "high-flow nasal cannula;heated",
+        "high-flow nasal cannula;humidified",
+        "humidified;high-flow nasal cannula",
+        "high-flow mask",
+    ]
     source = pl.DataFrame(
         {
             "Event_Grouper": [
@@ -30,6 +39,7 @@ def test_raw_start_strategies_recognize_all_documented_signals() -> None:
                 "Vent On/Off",
                 "Vent On/Off",
                 *["O2 Delivery Mechanical Ventilation"] * 5,
+                *["O2 Delivery High-Flow"] * 5,
                 "Unrelated",
             ],
             "Value": [
@@ -38,15 +48,17 @@ def test_raw_start_strategies_recognize_all_documented_signals() -> None:
                 "Initial",
                 "$ On Going Hospital Vent",
                 *mechanical_values,
+                *high_flow_values,
                 "ventilator",
             ],
-            "audit_marker": list(range(10)),
+            "Event_DateTime": [datetime(2026, 1, 1, 12)] * 15,
+            "audit_marker": list(range(15)),
         }
     )
 
     result = build_pulmonary_raw_start_pipeline().process(source)
 
-    assert result["pulmonary_start_flag"].to_list() == [1] * 9 + [0]
+    assert result["pulmonary_start_flag"].to_list() == [1] * 14 + [0]
     assert result.select(source.columns).equals(source)
 
 
@@ -59,6 +71,7 @@ def test_raw_start_subflags_remain_auditable() -> None:
                 "O2 Delivery Mechanical Ventilation",
             ],
             "Value": [None, "Initial", "BiPAP"],
+            "Event_DateTime": [datetime(2026, 1, 1, 12)] * 3,
         }
     )
 
@@ -67,6 +80,34 @@ def test_raw_start_subflags_remain_auditable() -> None:
     assert result["vent_documentation_start_flag"].to_list() == [1, 0, 0]
     assert result["vent_onoff_start_flag"].to_list() == [0, 1, 0]
     assert result["mechanical_o2_start_flag"].to_list() == [0, 0, 1]
+
+
+def test_bipap_and_cpap_only_start_immediately_during_daytime() -> None:
+    source = pl.DataFrame(
+        {
+            "Event_Grouper": ["O2 Delivery Mechanical Ventilation"] * 6,
+            "Value": [
+                "BiPAP",
+                "CPAP",
+                "BiPAP",
+                "CPAP",
+                "NPPV/NIV",
+                "ventilator",
+            ],
+            "Event_DateTime": [
+                datetime(2026, 1, 1, 7, 59),
+                datetime(2026, 1, 1, 8, 0),
+                datetime(2026, 1, 1, 19, 59),
+                datetime(2026, 1, 1, 20, 0),
+                datetime(2026, 1, 1, 2, 0),
+                datetime(2026, 1, 1, 2, 0),
+            ],
+        }
+    )
+
+    result = build_pulmonary_raw_start_pipeline().process(source)
+
+    assert result["pulmonary_start_flag"].to_list() == [0, 1, 1, 0, 1, 1]
 
 
 def test_pf_start_strategy_uses_strict_threshold_and_missingness() -> None:
@@ -95,7 +136,10 @@ def test_pf_start_strategy_uses_strict_threshold_and_missingness() -> None:
 def test_start_pipeline_rejects_missing_required_columns() -> None:
     with pytest.raises(ValueError, match="Value"):
         build_pulmonary_raw_start_pipeline().process(
-            pl.DataFrame({"Event_Grouper": ["Vent On/Off"]})
+            pl.DataFrame({
+                "Event_Grouper": ["Vent On/Off"],
+                "Event_DateTime": [datetime(2026, 1, 1)],
+            })
         )
 
     with pytest.raises(ValueError, match="pf_pair_status"):

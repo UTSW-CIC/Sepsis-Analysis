@@ -178,17 +178,33 @@ no unrelated changes—are staged.
 3. Are the three Sepsis 3 lines independent OR pathways? Does the vasopressor
    pathway still require association with suspected infection, as the current
    implementation does?
+   - **Answered 2026-12-12:** yes. Suspected infection is the core prerequisite
+     for Sepsis 1, Sepsis 2, and every Sepsis 3 pathway. The three Sepsis 3
+     pathways are independent OR pathways associated with a specific
+     suspected-infection anchor. The vasopressor pathway requires suspected
+     infection but does not require Sepsis 2.
 4. For Sepsis 3, does lactate `>2` no longer need simultaneous/occurrence-only
    hypotension, with hypotension + Sepsis 2 now a separate pathway?
+   - **Answered 2026-12-12:** yes. Split the current combined pathway into
+     (1) Sepsis 2 + hypotension and (2) Sepsis 2 + lactate `>2`. Neither
+     pathway requires the other pathway's shock evidence.
 5. Does any positive administered dose of the five listed vasopressors qualify,
    including dopamine, and do the current order/administration-link and missing-
    order fallback rules remain unchanged?
 6. How are `daytime hours` defined for BiPAP and CPAP, and does the qualifier
    apply to both values but not NPPV/NIV?
+   - **Answered 2026-12-12:** daytime is `08:00 <= Event_DateTime < 20:00`.
+     BiPAP and CPAP documented during daytime qualify immediately. A nighttime
+     BiPAP/CPAP start qualifies at `start + 24 hours` when support remains
+     uninterrupted through that inclusive 24-hour boundary. NPPV/NIV is not
+     time-limited.
 7. Does definition 5 intentionally make Tier 3 high-flow and P/F `<300`
    classification-active? This conflicts with the prior approved decision that
    only Tier 1 and Tier 2 evidence starts the single pulmonary state and that
    high-flow terminates it.
+   - **Answered 2026-12-12:** the five approved High-Flow values independently
+     start pulmonary dysfunction; they do not require P/F `<300` and must be
+     removed from termination evidence.
 8. Is non-rebreather evidence intentionally removed as a pulmonary tier, and
    should it remain termination evidence under the existing approved logic?
 9. Should the algorithm continue to output only one binary pulmonary-
@@ -204,6 +220,60 @@ no unrelated changes—are staged.
     anchor/evidence timestamp, or should a lactate result event also qualify?
 
 These questions are intentionally recorded rather than resolved by assumption.
+
+## Clarifications received — 2026-12-12
+
+### All qualifying suspected-infection evidence becomes an anchor
+
+For a completed IV-antibiotic + culture criterion, every distinct qualifying
+source event becomes its own downstream infection anchor. Do not reduce the
+criterion to the earliest evidence timestamp.
+
+For example, one administered IV antibiotic associated with three qualifying
+cultures produces four distinct anchors: one antibiotic anchor and three
+culture anchors. It does not produce six anchors by repeating the antibiotic
+once per antibiotic/culture pair.
+
+The evidence-association table may still contain six long-form evidence rows:
+two evidence rows for each of the three antibiotic/culture associations. This
+intentional repetition preserves the exact evidence relationship supporting
+each downstream sepsis case. Anchor identity and evidence-association identity
+must therefore be represented separately.
+
+For IV-antibiotic evidence, administration confirms that the medication was
+actually given, but the linked medication-order timestamp is the anchor
+timestamp. Culture eligibility remains evaluated against the administered IV
+antibiotic according to the approved 72-hours-before/24-hours-after rule. The
+administration timestamp must remain available as confirmation/provenance and
+must not replace a linked order timestamp as the anchor.
+
+Still unresolved: when a qualifying IV administration has no linked medication
+order timestamp, confirm whether the event is excluded or whether an approved
+fallback timestamp may be used. The existing implementation can fall back to
+another event timestamp or the administration timestamp; that behavior must
+not be retained by assumption.
+
+### Missing medication-order timestamp fallback
+
+The project owner confirmed that an administered qualifying IV antibiotic may
+still satisfy the criterion when its linked medication-order timestamp is
+missing. In that case, use the administration timestamp as the antibiotic
+anchor timestamp. Retain a provenance field that distinguishes the normal
+`medication_order` anchor source from the `administration_fallback` source.
+
+### Lactate + culture anchor and evidence grain
+
+The project owner confirmed that the lactate + culture pathway follows the
+same all-evidence model. Once one lactate order has at least two distinct
+qualifying culture orders within the inclusive six-hour window, the lactate
+order and every qualifying culture order become unique infection anchors.
+
+For example, one qualifying lactate order with three qualifying culture orders
+produces four unique anchors and six long-form traceability rows: one
+lactate/culture association per culture, represented by two evidence rows.
+The repeated lactate evidence is deduplicated only when constructing the
+downstream anchor table; it remains repeated in the association evidence so
+each qualifying relationship can be reconstructed.
 
 ## Review checklist for the owner's manual implementation
 
@@ -235,10 +305,103 @@ owner separately authorizes data or notebook inspection.
 - [ ] Requirement clarifications answered and appended to this log.
 - [ ] New suspected-infection criterion implemented.
 - [ ] New Sepsis 3 pathway/composition implemented.
-- [ ] SIRS respiratory-rate threshold updated.
+- [x] SIRS respiratory-rate threshold updated.
 - [ ] Pulmonary-dysfunction criteria updated.
 - [ ] Organ-start-within-window rule implemented.
-- [ ] All eligible suspected-infection associations and per-event anchors
+- [x] All eligible suspected-infection associations and per-event anchors
       implemented.
 - [ ] Focused tests added and passing.
 - [ ] Assistant review completed.
+
+## All-evidence suspected-infection implementation — 2026-12-12
+
+Implemented the approved anchor and association grain for the IV-antibiotic +
+culture and lactate + culture pathways.
+
+- Every eligible pair receives a deterministic `infection_association_id`.
+- Each pair remains represented by two long-form evidence rows.
+- `infection_episode_id` now identifies the unique source-event anchor for the
+  paired criteria, so repeated evidence is deduplicated only when
+  `build_infection_anchors()` constructs the downstream anchor table.
+- Anchor IDs prefer the source `Event_ID`; deterministic row-key fallbacks are
+  used when a source ID is missing.
+- `evidence_event_id` retains the available source ID on each evidence row.
+- The antibiotic anchor uses medication-order time when present and the
+  administration timestamp only when the linked order timestamp is missing.
+- Culture eligibility continues to use the administration-centered inclusive
+  72-hours-before/24-hours-after window.
+- Lactate/culture eligibility continues to require at least two distinct
+  culture orders in the inclusive six-hour window.
+- `association_criterion_met_dt` records completion of the specific
+  association. `criterion_met_dt` records the earliest completion at which a
+  repeated unique anchor became qualified. This prevents different repeated
+  rows for one anchor from carrying inconsistent anchor-level state.
+
+Focused synthetic coverage now includes one-to-many antibiotic/culture,
+one-to-many lactate/culture, many-to-one antibiotic/culture, many-to-many
+lactate/culture, inclusive boundary behavior, distinct-culture cardinality,
+and administration fallback behavior.
+
+Validation:
+
+- Suspected-infection plus downstream Sepsis 1/2/3 focused suite: 48 passed.
+- Maintained `tests/` suite: 320 passed, 6 unrelated pre-existing/stale
+  failures (DataLoader-v2 filename contract, three encounter-exclusion
+  expectations, Phase 3 run-identity expectation, and SIRS-filter default).
+- Root-level `pytest` collection remains blocked by the unrelated legacy
+  `main_test.py` import of removed `input_output_config`.
+- `git diff --check` and Python compilation passed.
+
+## 2026-12-12 SIRS and pulmonary update
+
+Approved and implemented behavior:
+
+- SIRS respiratory rate is positive at `>=22` breaths/minute; `21` is
+  negative and the exact `22` boundary is positive.
+- The five requested `O2 Delivery High-Flow` values were verified against the
+  Phase 4 source extract with exact spelling. None were missing. The grouper
+  also contains `Venturi mask` and `Venturi mask system`, which were not added
+  because they were outside the approved value list.
+- The five approved High-Flow values now independently start pulmonary
+  dysfunction and no longer terminate it.
+- BiPAP and CPAP start pulmonary dysfunction immediately only from 08:00
+  through 19:59:59.999999 using the stored local/naive event timestamp.
+- A BiPAP/CPAP event beginning from 20:00 through 07:59:59.999999 creates a
+  pulmonary start at the original event time plus 24 hours when no pulmonary
+  termination occurs before that boundary. A simultaneous termination retains
+  both evidence types and wins the resulting state. Repeated nighttime
+  documentation before termination does not reset the 24-hour clock.
+- The delayed transition retains the original nighttime source event ID and a
+  distinct `bipap_cpap_24h_start` transition label.
+- NPPV/NIV, ventilator, and mechanical-ventilator starts remain independent of
+  time of day.
+
+Focused validation: 39 SIRS and pulmonary tests passed, including exact 08:00,
+20:00, respiratory-rate 22, and 24-hour boundaries, termination before the
+24-hour boundary, and simultaneous termination at the boundary. The maintained
+`tests/` suite completed with 325 passes and the same six unrelated existing
+failures documented above.
+
+## 2026-12-12 session close handoff
+
+Completed this session:
+
+- Changed SIRS respiratory-rate evidence to inclusive `>=22`.
+- Made the five verified High-Flow values independent pulmonary starts and
+  removed them from pulmonary termination evidence.
+- Added daytime BiPAP/CPAP starts (`08:00 <= time < 20:00`) and delayed starts
+  for uninterrupted nighttime support at the inclusive 24-hour boundary.
+- Preserved source-event provenance and simultaneous-transition precedence.
+
+Approved but not yet implemented:
+
+- Replace the current two-pathway Sepsis 3 composition with three independent,
+  suspected-infection-anchored OR pathways:
+  1. Sepsis 2 + hypotension.
+  2. Sepsis 2 + lactate `>2`.
+  3. Qualifying administered vasopressor, without requiring Sepsis 2.
+- Split the existing combined hypotension+lactate+Sepsis 2 association, update
+  pathway labels and downstream pathway analyses, and replace the global
+  Sepsis-3-is-a-subset-of-Sepsis-2 validation with pathway-aware validation.
+- Preserve the inclusive infection-anchor `-48/+48 hour` windows and all
+  pathway-specific evidence IDs and timestamps.

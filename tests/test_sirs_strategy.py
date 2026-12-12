@@ -22,7 +22,7 @@ def make_sirs_frame() -> pl.DataFrame:
             ],
             "last_temp_8h": [100.4, 100.4001, 96.79, 96.8, None, 98.6],
             "last_pulse_8h": [90.0, 91.0, 80.0, 90.0, None, 80.0],
-            "last_resp_8h": [20.0, 20.0, 21.0, 20.0, None, 18.0],
+            "last_resp_8h": [20.0, 20.0, 18.0, 20.0, None, 18.0],
             "last_wbc_12h": [12.0, 4.0, 3.9, 4.0, None, 12.1],
             "audit_marker": ["a", "b", "c", "d", "e", "f"],
         }
@@ -41,7 +41,7 @@ def test_sirs_score_matches_old_post_aggregation_calculator() -> None:
     assert new_result["sirs_score"].to_list() == old_result[
         "sirs_score"
     ].to_list()
-    assert new_result["sirs_score"].to_list() == [0, 2, 3, 0, 0, 1]
+    assert new_result["sirs_score"].to_list() == [0, 2, 2, 0, 0, 1]
 
     for flag_col in (
         "Temp_Abnormal_Flag",
@@ -54,7 +54,7 @@ def test_sirs_score_matches_old_post_aggregation_calculator() -> None:
         ].to_list()
 
 
-def test_sirs_uses_strict_clinical_thresholds() -> None:
+def test_sirs_uses_configured_clinical_thresholds() -> None:
     result = build_sirs_pipeline().process(make_sirs_frame())
 
     assert result["Temp_Abnormal_Flag"].to_list() == [
@@ -65,8 +65,18 @@ def test_sirs_uses_strict_clinical_thresholds() -> None:
         None,
         None,
     ]
-    assert result["sirs_score"].to_list() == [0, 2, 3, 0, 0, 1]
+    assert result["sirs_score"].to_list() == [0, 2, 2, 0, 0, 1]
     assert "sirs_flag" not in result.columns
+
+
+def test_respiratory_rate_uses_inclusive_22_boundary() -> None:
+    source = make_sirs_frame().head(2).with_columns(
+        pl.Series("last_resp_8h", [21.0, 22.0])
+    )
+
+    result = build_sirs_pipeline().process(source)
+
+    assert result["Resp_Rate_High_Flag"].to_list() == [None, 1]
 
 
 def test_missing_feature_column_is_retained_as_missing_evidence() -> None:

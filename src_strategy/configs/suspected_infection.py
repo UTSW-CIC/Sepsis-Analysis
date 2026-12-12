@@ -172,7 +172,12 @@ class SuspectedInfectionConfig(DataConfig):
     value_name_dt_col: str = "infect_dt"
     value_type_col: str = "suspicion_infection_type"
     infection_episode_id_col: str = "infection_episode_id"
+    infection_association_id_col: str = "infection_association_id"
+    evidence_event_id_col: str = "evidence_event_id"
     criterion_met_datetime_col: str = "criterion_met_dt"
+    association_criterion_met_datetime_col: str = (
+        "association_criterion_met_dt"
+    )
     evidence_datetime_col: str = "evidence_dt"
 
     @model_validator(mode="after")
@@ -216,11 +221,14 @@ class SuspectedInfectionConfig(DataConfig):
         return [
             self.encounter_col,
             self.infection_episode_id_col,
+            self.infection_association_id_col,
             self.variable_name_col,
             self.value_name_dt_col,
             self.criterion_met_datetime_col,
+            self.association_criterion_met_datetime_col,
             self.evidence_datetime_col,
             self.value_type_col,
+            self.evidence_event_id_col,
             self.antibiotic_blood_culture_config.administration_datetime_col,
             self.antibiotic_blood_culture_config.antibiotic_time_source_col,
             self.culture_result_datetime_col,
@@ -234,6 +242,7 @@ class SuspectedInfectionConfig(DataConfig):
         return [
             self.value_name_dt_col,
             self.criterion_met_datetime_col,
+            self.association_criterion_met_datetime_col,
             self.evidence_datetime_col,
             self.antibiotic_blood_culture_config.antibiotic_datetime_col,
             self.antibiotic_blood_culture_config.administration_datetime_col,

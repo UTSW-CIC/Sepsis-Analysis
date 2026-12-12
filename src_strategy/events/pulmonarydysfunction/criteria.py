@@ -77,20 +77,56 @@ class MechanicalO2StartCriterion(Criterion):
     def expressions(self, available: set[str]) -> list[pl.Expr]:
         grouper_col = self.config.grouper_col
         value_col = self.config.raw_val_col
+        event_dt_col = self.config.event_dt_col
         _require_columns(
             available,
-            {grouper_col, value_col},
+            {grouper_col, value_col, event_dt_col},
             "Mechanical-O2 start criterion",
+        )
+        o2 = self.config.o2_delivery
+        hour = pl.col(event_dt_col).dt.hour()
+        daytime = (
+            (hour >= o2.daytime_start_hour)
+            & (hour < o2.daytime_end_hour)
+        )
+        time_eligible = (
+            ~pl.col(value_col).is_in(o2.daytime_limited_values)
+            | daytime
         )
         return [
             (
                 (
                     pl.col(grouper_col)
-                    == self.config.o2_delivery.mechanical_grouper
+                    == o2.mechanical_grouper
                 )
-                & pl.col(value_col).is_in(
-                    self.config.o2_delivery.mechanical_start_values
-                )
+                & pl.col(value_col).is_in(o2.mechanical_start_values)
+                & time_eligible
+            )
+            .cast(pl.Int8)
+            .alias(self.flag_col)
+        ]
+
+
+class HighFlowO2StartCriterion(Criterion):
+    config: PulmonaryDysfunctionConfig
+
+    @property
+    def flag_col(self) -> str:
+        return self.config.o2_delivery.high_flow_start_flag_col
+
+    def expressions(self, available: set[str]) -> list[pl.Expr]:
+        grouper_col = self.config.grouper_col
+        value_col = self.config.raw_val_col
+        _require_columns(
+            available,
+            {grouper_col, value_col},
+            "High-flow O2 start criterion",
+        )
+        o2 = self.config.o2_delivery
+        return [
+            (
+                (pl.col(grouper_col) == o2.high_flow_grouper)
+                & pl.col(value_col).is_in(o2.high_flow_start_values)
             )
             .cast(pl.Int8)
             .alias(self.flag_col)
@@ -194,10 +230,6 @@ class O2DeliveryTerminationCriterion(Criterion):
         )
         o2 = self.config.o2_delivery
         low_support = pl.col(grouper_col).is_in(o2.termination_groupers)
-        high_flow = (
-            (pl.col(grouper_col) == o2.high_flow_termination_grouper)
-            & pl.col(value_col).is_in(o2.high_flow_termination_values)
-        )
         non_rebreather = (
             (pl.col(grouper_col) == o2.non_rebreather_termination_grouper)
             & pl.col(value_col).is_in(
@@ -205,9 +237,7 @@ class O2DeliveryTerminationCriterion(Criterion):
             )
         )
         return [
-            # Approved project rule: Tier 3 high-flow and Tier 4
-            # non-rebreather support terminate pulmonary dysfunction.
-            (low_support | high_flow | non_rebreather)
+            (low_support | non_rebreather)
             .cast(pl.Int8)
             .alias(self.flag_col)
         ]

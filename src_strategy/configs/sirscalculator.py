@@ -30,7 +30,7 @@ class SIRSConfig(DataConfig):
     temp_lower_threshold: float = 96.8
     temp_upper_threshold: float = 100.4
     hr_upper_threshold: float = 90.0
-    resp_upper_threshold: float = 20.0
+    resp_upper_threshold: float = 22.0
     wbc_lower_threshold: float = 4.0
     wbc_upper_threshold: float = 12.0
 

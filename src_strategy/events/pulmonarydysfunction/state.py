@@ -1,5 +1,7 @@
 """Reconstruct pulmonary state from explicit start and termination evidence."""
 
+from datetime import timedelta
+
 import polars as pl
 
 from ...configs.pulmonarydysfunction import (
@@ -55,6 +57,7 @@ def _raw_transition_rows(
         config.vent_documentation.termination_grouper,
         config.vent_onoff.grouper,
         config.o2_delivery.mechanical_grouper,
+        config.o2_delivery.high_flow_grouper,
         *config.o2_delivery.all_termination_groupers,
     ]
     relevant = df_events.filter(
@@ -93,7 +96,7 @@ def _raw_transition_rows(
     vent_documentation = config.vent_documentation
     vent_onoff = config.vent_onoff
     o2 = config.o2_delivery
-    return (
+    immediate_rows = (
         scored.filter(
             (pl.col(config.start_flag_col) == 1)
             | (pl.col(config.termination_flag_col) == 1)
@@ -111,6 +114,8 @@ def _raw_transition_rows(
             .then(pl.lit("vent_onoff_start"))
             .when(pl.col(o2.start_flag_col) == 1)
             .then(pl.lit("mechanical_o2_start"))
+            .when(pl.col(o2.high_flow_start_flag_col) == 1)
+            .then(pl.lit("high_flow_o2_start"))
             .otherwise(pl.lit(None, dtype=pl.String))
             .alias(_TRANSITION_TYPE),
             pl.concat_list(pl.col(config.event_id)).alias(
@@ -124,6 +129,145 @@ def _raw_transition_rows(
             config.termination_flag_col,
             _TRANSITION_TYPE,
             _TRANSITION_EVENT_IDS,
+        )
+    )
+    delayed_rows = _nighttime_bilevel_24h_start_rows(scored, df_events, config)
+    return pl.concat([immediate_rows, delayed_rows], how="vertical_relaxed")
+
+
+def _nighttime_bilevel_24h_start_rows(
+    scored: pl.DataFrame,
+    df_events: pl.DataFrame,
+    config: PulmonaryDysfunctionConfig,
+) -> pl.DataFrame:
+    """Create starts for uninterrupted nighttime BiPAP/CPAP lasting 24h."""
+    o2 = config.o2_delivery
+    encounter_col = config.encounter_col
+    event_dt_col = config.event_dt_col
+    event_id_col = config.event_id
+    duration = timedelta(hours=o2.nighttime_minimum_duration_hours)
+
+    terminations = (
+        scored.filter(pl.col(config.termination_flag_col) == 1)
+        .select(
+            encounter_col,
+            pl.col(event_dt_col).alias("_bilevel_termination_time"),
+        )
+        .unique()
+        .sort(encounter_col, "_bilevel_termination_time")
+    )
+    hour = pl.col(event_dt_col).dt.hour()
+    candidates = (
+        scored.filter(
+            (pl.col(config.grouper_col) == o2.mechanical_grouper)
+            & pl.col(config.raw_val_col).is_in(o2.daytime_limited_values)
+            & (
+                (hour < o2.daytime_start_hour)
+                | (hour >= o2.daytime_end_hour)
+            )
+        )
+        .select(encounter_col, event_dt_col, event_id_col)
+        .sort(encounter_col, event_dt_col)
+    )
+    if candidates.is_empty():
+        return pl.DataFrame(schema={
+            encounter_col: scored.schema[encounter_col],
+            _CHANGE_TIME: scored.schema[event_dt_col],
+            config.start_flag_col: pl.Int8,
+            config.termination_flag_col: pl.Int8,
+            _TRANSITION_TYPE: pl.String,
+            _TRANSITION_EVENT_IDS: pl.List(scored.schema[event_id_col]),
+        })
+
+    # A termination divides support into episodes. Repeated nighttime
+    # documentation within one episode does not reset its 24-hour clock.
+    if terminations.is_empty():
+        candidates = candidates.with_columns(
+            pl.lit(None, dtype=scored.schema[event_dt_col]).alias(
+                "_prior_bilevel_termination_time"
+            )
+        )
+    else:
+        candidates = candidates.join_asof(
+            terminations.rename({
+                "_bilevel_termination_time": (
+                    "_prior_bilevel_termination_time"
+                )
+            }),
+            left_on=event_dt_col,
+            right_on="_prior_bilevel_termination_time",
+            by=encounter_col,
+            strategy="backward",
+            check_sortedness=False,
+        ).filter(
+            pl.col("_prior_bilevel_termination_time").is_null()
+            | (
+                pl.col("_prior_bilevel_termination_time")
+                < pl.col(event_dt_col)
+            )
+        )
+
+    episode_starts = (
+        candidates.group_by(
+            encounter_col,
+            "_prior_bilevel_termination_time",
+            maintain_order=True,
+        )
+        .agg(
+            pl.col(event_dt_col).first(),
+            pl.col(event_id_col).first(),
+        )
+        .with_columns(
+            (pl.col(event_dt_col) + duration).alias(_CHANGE_TIME)
+        )
+        .sort(encounter_col, event_dt_col)
+    )
+    if not terminations.is_empty():
+        episode_starts = episode_starts.join_asof(
+            terminations,
+            left_on=event_dt_col,
+            right_on="_bilevel_termination_time",
+            by=encounter_col,
+            strategy="forward",
+            allow_exact_matches=False,
+            check_sortedness=False,
+        )
+    else:
+        episode_starts = episode_starts.with_columns(
+            pl.lit(None, dtype=scored.schema[event_dt_col]).alias(
+                "_bilevel_termination_time"
+            )
+        )
+
+    encounter_ends = df_events.group_by(encounter_col).agg(
+        pl.col(event_dt_col).max().alias("_encounter_end")
+    )
+    return (
+        episode_starts.join(
+            encounter_ends,
+            on=encounter_col,
+            how="left",
+            validate="m:1",
+        )
+        .filter(
+            (pl.col("_encounter_end") >= pl.col(_CHANGE_TIME))
+            & (
+                pl.col("_bilevel_termination_time").is_null()
+                | (
+                    pl.col("_bilevel_termination_time")
+                    >= pl.col(_CHANGE_TIME)
+                )
+            )
+        )
+        .select(
+            encounter_col,
+            _CHANGE_TIME,
+            pl.lit(1, dtype=pl.Int8).alias(config.start_flag_col),
+            pl.lit(0, dtype=pl.Int8).alias(config.termination_flag_col),
+            pl.lit("bipap_cpap_24h_start").alias(_TRANSITION_TYPE),
+            pl.concat_list(pl.col(event_id_col)).alias(
+                _TRANSITION_EVENT_IDS
+            ),
         )
     )
 

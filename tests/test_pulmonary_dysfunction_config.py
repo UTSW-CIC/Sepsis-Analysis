@@ -51,6 +51,10 @@ def test_mechanical_o2_config_includes_every_documented_start_value() -> None:
         "CPAP",
         "NPPV/NIV",
     ]
+    assert PulmonaryDysfunctionConfig().o2_delivery.daytime_limited_values == [
+        "BiPAP",
+        "CPAP",
+    ]
 
 
 def test_pulmonary_config_defines_termination_groupers_and_exclusions() -> None:
@@ -61,10 +65,10 @@ def test_pulmonary_config_defines_termination_groupers_and_exclusions() -> None:
         "O2 Delivery Simple Face Mask",
         "O2 Delivery Room Air",
     ]
-    assert config.o2_delivery.high_flow_termination_grouper == (
+    assert config.o2_delivery.high_flow_grouper == (
         "O2 Delivery High-Flow"
     )
-    assert config.o2_delivery.high_flow_termination_values == [
+    assert config.o2_delivery.high_flow_start_values == [
         "high-flow nasal cannula",
         "high-flow nasal cannula;heated",
         "high-flow nasal cannula;humidified",
