@@ -16,13 +16,14 @@ def build_sepsis3_associations(
     *,
     config: SeveritySepsisConfig = severitysepsisconfig,
 ) -> pl.DataFrame:
-    """Build the two independent, infection-anchored Sepsis 3 pathways.
+    """Build three independent, infection-anchored Sepsis 3 pathways.
 
-    Pathway A requires occurrences of Sepsis 2, filtered hypotension, and a
-    lactate result above 2 inside the same inclusive infection +/-48-hour
-    window. Their positive intervals do not need to overlap.
+    Pathway 1 requires Sepsis 2 and filtered hypotension. Pathway 2 requires
+    Sepsis 2 supported by a non-cardiovascular organ and lactate >2.
+    Occurrences must be inside the inclusive infection +/-48-hour window;
+    their positive intervals do not need to overlap.
 
-    Pathway B requires a qualifying vasopressor administration inside that
+    Pathway 3 requires a qualifying vasopressor administration inside that
     inclusive window. It does not require Sepsis 2.
     """
     infection = config.suspected_infection_config
@@ -53,6 +54,7 @@ def build_sepsis3_associations(
         )
 
     required_sepsis2 = {
+        config.sepsis2_first_organ_types_col,
         encounter_col,
         config.infection_anchor_id_col,
         config.organ_episode_id_col,
@@ -148,7 +150,7 @@ def build_sepsis3_associations(
         )
     )
 
-    pathway_a = (
+    pathway_hypotension = (
         sepsis2.join(
             df_effective_hypotension_episodes.filter(
                 pl.col("effective_hypotension_flag") == 1
@@ -169,6 +171,36 @@ def build_sepsis3_associations(
                 closed="both",
             )
         )
+        .with_columns(
+            pl.lit("hypotension_sepsis2").alias(pathway_col),
+            pl.lit(0, dtype=pl.Int8).alias(vasopressor.flag_col),
+            pl.concat_str(
+                pl.lit("hypotension"),
+                pl.col(config.organ_episode_id_col),
+                pl.col("raw_hypotension_episode_id"),
+                separator=":",
+            ).alias("shock_evidence_key"),
+            pl.min_horizontal(
+                infect_dt_col, config.sepsis2_dt_col, "hypotension_episode_start",
+            ).alias(config.sepsis3_dt_col),
+            pl.max_horizontal(
+                infection_met_col, config.sepsis2_dt_col, "hypotension_episode_start",
+            ).alias(criterion_met_col),
+        )
+    )
+
+    # Elevated lactate already establishes cardiovascular Sepsis 2.
+    # Require a separately identified organ type to avoid counting it twice.
+    non_cardiovascular_types = [
+        name.value for name in config.organdysfunction_config.selected
+        if name.value != "cardiovascular"
+    ]
+    pathway_lactate = (
+        sepsis2.filter(
+            pl.col(config.sepsis2_first_organ_types_col)
+            .list.eval(pl.element().is_in(non_cardiovascular_types))
+            .list.any()
+        )
         .join(
             df_lactate_gt2_evidence,
             on=encounter_col,
@@ -183,34 +215,31 @@ def build_sepsis3_associations(
             )
         )
         .with_columns(
-            pl.lit("hypotension_lactate_sepsis2").alias(pathway_col),
+            pl.lit("lactate_noncardiovascular_sepsis2").alias(pathway_col),
             pl.lit(1, dtype=pl.Int8).alias(lactate.flag_col),
             pl.lit(0, dtype=pl.Int8).alias(vasopressor.flag_col),
         )
         .with_columns(
             pl.concat_str(
-                pl.lit("pathway_a"),
+                pl.lit("lactate"),
                 pl.col(config.organ_episode_id_col),
-                pl.col("raw_hypotension_episode_id"),
                 pl.col(lactate.evidence_id_col),
                 separator=":",
             ).alias("shock_evidence_key"),
             pl.min_horizontal(
                 infect_dt_col,
                 config.sepsis2_dt_col,
-                "hypotension_episode_start",
                 lactate.evidence_datetime_col,
             ).alias(config.sepsis3_dt_col),
             pl.max_horizontal(
                 infection_met_col,
                 config.sepsis2_dt_col,
-                "hypotension_episode_start",
                 lactate.evidence_datetime_col,
             ).alias(criterion_met_col),
         )
     )
 
-    pathway_b = (
+    pathway_vasopressor = (
         infection_with_window.join(
             df_vasopressor_points,
             on=encounter_col,
@@ -244,7 +273,10 @@ def build_sepsis3_associations(
     )
 
     association = (
-        pl.concat([pathway_a, pathway_b], how="diagonal_relaxed")
+        pl.concat(
+            [pathway_hypotension, pathway_lactate, pathway_vasopressor],
+            how="diagonal_relaxed",
+        )
         .with_columns(
             pl.col(config.sepsis3_dt_col).alias(
                 config.sepsis3_earliest_evidence_dt_col

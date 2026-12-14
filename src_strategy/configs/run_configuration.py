@@ -38,8 +38,8 @@ class RunIdentityConfig(BaseModel):
 
 run_identity_config = RunIdentityConfig(
     dataset_version="phase4_2026-06-05",
-    algorithm_variant="first_per_organ_type",
-    clinical_definition_version="4",
+    algorithm_variant="first_per_organ_type_si_all_anchors_3_septic_shock_pathways",
+    clinical_definition_version="5",
 )
 
 

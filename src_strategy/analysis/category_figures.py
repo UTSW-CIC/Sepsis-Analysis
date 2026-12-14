@@ -882,10 +882,14 @@ def plot_icu_sepsis3_pathway_diverging_bars(
     sources = ["billed_sepsis3", "computed_sepsis3"]
     source_labels = ["Billed Sepsis 3", "Computed Sepsis 3"]
     pathway_styles = [
-        ("organ_dysfunction", "Organ Dysfunction Pathway", PATHWAY_ORGAN_COLOR),
+        ("hypotension", "Sepsis 2 + Hypotension", PATHWAY_ORGAN_COLOR),
+        ("lactate", "Non-cardiovascular Sepsis 2 + Lactate", "#e69f00"),
         ("vasopressors", "Vasopressors Pathway", PATHWAY_VASOPRESSOR_COLOR),
-        ("both", "Both Pathways", PATHWAY_BOTH_COLOR),
-        ("neither", "Neither Pathway", PATHWAY_NEITHER_COLOR),
+        ("hypotension+lactate", "Hypotension + Lactate pathways", "#56b4e9"),
+        ("hypotension+vasopressors", "Hypotension + Vasopressors pathways", "#009e73"),
+        ("lactate+vasopressors", "Lactate + Vasopressors pathways", "#cc79a7"),
+        ("hypotension+lactate+vasopressors", "All three pathways", PATHWAY_BOTH_COLOR),
+        ("neither", "No pathway", PATHWAY_NEITHER_COLOR),
     ]
     positions = np.arange(len(sources))
     positive_bottom = np.zeros(len(sources), dtype=float)

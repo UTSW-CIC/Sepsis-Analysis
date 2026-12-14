@@ -108,6 +108,7 @@ def test_antibiotic_order_is_anchor_and_administration_controls_pairing() -> Non
     assert result["admin_dt"].to_list() == [
         administration_time,
         administration_time,
+        administration_time,
     ]
 
 
@@ -153,14 +154,15 @@ def test_culture_before_antibiotic_and_multiple_cultures_form_distinct_anchors()
 
     result = build_suspected_infection_pipeline(config).process(events)
 
-    assert result.height == 4
+    assert result.height == 6
     assert result["infection_association_id"].n_unique() == 2
-    assert result["infection_episode_id"].n_unique() == 3
+    assert result["infection_episode_id"].n_unique() == 4
     assert result.filter(pl.col("criterion") == "iv_dt").height == 2
     assert result.filter(pl.col("criterion") == "culture_dt").height == 2
     assert set(result["infect_dt"].unique().to_list()) == {
         earlier_culture_time,
         order_time,
+        administration_time,
         later_culture_time,
     }
     assert set(result["criterion_met_dt"].unique().to_list()) == {
@@ -175,6 +177,7 @@ def test_culture_before_antibiotic_and_multiple_cultures_form_distinct_anchors()
     }
     assert set(result["evidence_dt"].to_list()) == {
         order_time,
+        administration_time,
         earlier_culture_time,
         later_culture_time,
     }

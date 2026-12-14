@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 import polars as pl
+import pytest
 
 from src_strategy.events.sepsis import (
     build_sepsis3_associations,
@@ -35,6 +36,7 @@ def _sepsis2(hours: list[float]) -> pl.DataFrame:
             "criterion_met_dt": [START + timedelta(hours=1)] * len(hours),
             "suspicion_infection_type": ["IV+Culture"] * len(hours),
             "organ_episode_id": list(range(1, len(hours) + 1)),
+            "first_organ_dysfunction_types": [["renal"]] * len(hours),
             "sepsis_2_flag": [1] * len(hours),
             "sepsis_2_dt": [
                 START + timedelta(hours=value) for value in hours
@@ -44,6 +46,7 @@ def _sepsis2(hours: list[float]) -> pl.DataFrame:
             "EncounterEpicCsn": pl.Int64,
             "infection_anchor_id": pl.Int64,
             "organ_episode_id": pl.Int64,
+            "first_organ_dysfunction_types": pl.List(pl.String),
             "sepsis_2_flag": pl.Int8,
             "sepsis_2_dt": pl.Datetime,
         },
@@ -144,50 +147,50 @@ def _associations(
     )
 
 
-def test_pathway_a_requires_occurrences_but_not_temporal_overlap() -> None:
+def test_organ_pathways_require_occurrences_but_not_temporal_overlap() -> None:
     associations = _associations(
         sepsis2_hours=[10],
         hypotension_hours=[20],
         lactate_hours=[30],
     )
 
-    assert associations.height == 1
+    assert associations.height == 2
     assert associations["sepsis_3_pathway"].to_list() == [
-        "hypotension_lactate_sepsis2"
+        "hypotension_sepsis2", "lactate_noncardiovascular_sepsis2",
     ]
-    assert associations["sepsis_3_dt"].to_list() == [START]
+    assert associations["sepsis_3_dt"].to_list() == [START, START]
     assert associations["sepsis_3_criterion_met_dt"].to_list() == [
-        START + timedelta(hours=30)
+        START + timedelta(hours=20), START + timedelta(hours=30),
     ]
 
 
-def test_pathway_a_window_boundaries_are_inclusive() -> None:
+def test_organ_pathway_window_boundaries_are_inclusive() -> None:
     associations = _associations(
         sepsis2_hours=[-48],
         hypotension_hours=[48],
         lactate_hours=[-48],
     )
 
-    assert associations.height == 1
+    assert associations.height == 2
     assert associations["sepsis_3_dt"].to_list() == [
-        START - timedelta(hours=48)
+        START - timedelta(hours=48), START - timedelta(hours=48),
     ]
     assert associations["sepsis_3_criterion_met_dt"].to_list() == [
-        START + timedelta(hours=48)
+        START + timedelta(hours=48), START + timedelta(hours=1),
     ]
 
 
-def test_pathway_a_excludes_an_occurrence_outside_the_window() -> None:
+def test_outside_lactate_does_not_prevent_hypotension_pathway() -> None:
     associations = _associations(
         sepsis2_hours=[10],
         hypotension_hours=[20],
         lactate_hours=[48.1],
     )
 
-    assert associations.is_empty()
+    assert associations["sepsis_3_pathway"].to_list() == ["hypotension_sepsis2"]
 
 
-def test_pathway_b_is_independent_of_sepsis2_and_uses_order_anchor() -> None:
+def test_vasopressor_pathway_is_independent_of_sepsis2_and_uses_order_anchor() -> None:
     associations = _associations(vasopressor_rows=[(-10, 20)])
 
     assert associations.height == 1
@@ -203,7 +206,7 @@ def test_pathway_b_is_independent_of_sepsis2_and_uses_order_anchor() -> None:
     ]
 
 
-def test_pathway_b_uses_inclusive_administration_window() -> None:
+def test_vasopressor_pathway_uses_inclusive_administration_window() -> None:
     associations = _associations(
         vasopressor_rows=[(-60, -48), (0, 48), (0, 48.1)]
     )
@@ -215,7 +218,7 @@ def test_pathway_b_uses_inclusive_administration_window() -> None:
     ]
 
 
-def test_or_composition_retains_both_pathways_and_summary_counts() -> None:
+def test_or_composition_retains_all_three_pathways_and_summary_counts() -> None:
     associations = _associations(
         sepsis2_hours=[10],
         hypotension_hours=[20],
@@ -227,13 +230,88 @@ def test_or_composition_retains_both_pathways_and_summary_counts() -> None:
     summary = build_sepsis3_encounter_summary(encounters, associations)
 
     assert associations["sepsis_3_pathway"].sort().to_list() == [
-        "hypotension_lactate_sepsis2",
+        "hypotension_sepsis2",
         "infection_vasopressor",
+        "lactate_noncardiovascular_sepsis2",
     ]
     assert summary["sepsis_3_flag"].to_list() == [1, 0]
     assert summary["sepsis_3_criterion_met_dt"].to_list() == [
         START + timedelta(hours=15),
         None,
     ]
-    assert summary["sepsis_3_association_count"].to_list() == [2, 0]
+    assert summary["sepsis_3_association_count"].to_list() == [3, 0]
     assert summary["sepsis_3_organ_episode_count"].to_list() == [1, 0]
+
+
+@pytest.mark.parametrize("types,qualifies", [
+    (["cardiovascular"], False),
+    ([], False),
+    (None, False),
+    (["renal"], True),
+    (["pulmonary"], True),
+    (["hepatic"], True),
+    (["coagulation"], True),
+    (["neurological"], True),
+    (["cardiovascular", "renal"], True),
+])
+def test_lactate_pathway_requires_other_organ(types, qualifies) -> None:
+    organs = _sepsis2([10]).with_columns(
+        pl.Series("first_organ_dysfunction_types", [types], dtype=pl.List(pl.String))
+    )
+    result = build_sepsis3_associations(
+        _anchors(), organs, _hypotension([]), _lactate([20, 30]),
+        _vasopressors([]),
+    )
+    assert result.height == (2 if qualifies else 0)
+    if qualifies:
+        assert result["sepsis_3_pathway"].unique().to_list() == [
+            "lactate_noncardiovascular_sepsis2"
+        ]
+
+
+@pytest.mark.parametrize("hour,qualifies", [
+    (-48, True), (48, True), (-48.01, False), (48.01, False),
+])
+@pytest.mark.parametrize("pathway", ["hypotension", "lactate"])
+def test_independent_pathway_window_boundaries(hour, qualifies, pathway) -> None:
+    result = _associations(
+        sepsis2_hours=[0],
+        hypotension_hours=[hour] if pathway == "hypotension" else [],
+        lactate_hours=[hour] if pathway == "lactate" else [],
+    )
+    assert result.height == int(qualifies)
+
+
+def test_all_pathways_require_the_same_infection_anchor() -> None:
+    organs = _sepsis2([10]).with_columns(pl.lit(999).alias("infection_anchor_id"))
+    result = build_sepsis3_associations(
+        _anchors(), organs, _hypotension([20]), _lactate([30]),
+        _vasopressors([]),
+    )
+    assert result.is_empty()
+    result = build_sepsis3_associations(
+        _anchors().head(0), _sepsis2([10]), _hypotension([20]), _lactate([30]),
+        _vasopressors([(0, 20)]),
+    )
+    assert result.is_empty()
+
+
+def test_pathway_validation_rejects_cardiovascular_only_lactate_evidence() -> None:
+    from src_strategy.run_validation import (
+        RunValidationError, validate_sepsis3_pathway_evidence,
+    )
+    organs = _sepsis2([10])
+    result = _associations(sepsis2_hours=[10], lactate_hours=[20])
+    assert validate_sepsis3_pathway_evidence(result, _anchors(), organs).passed
+    invalid_organs = organs.with_columns(
+        pl.lit(["cardiovascular"]).alias("first_organ_dysfunction_types")
+    )
+    invalid = result.with_columns(
+        pl.lit(["cardiovascular"]).alias("first_organ_dysfunction_types")
+    )
+    with pytest.raises(RunValidationError):
+        validate_sepsis3_pathway_evidence(invalid, _anchors(), invalid_organs)
+    pressor_only = _associations(vasopressor_rows=[(0, 20)])
+    assert validate_sepsis3_pathway_evidence(
+        pressor_only, _anchors(), _sepsis2([])
+    ).passed

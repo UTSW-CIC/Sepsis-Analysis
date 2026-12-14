@@ -115,7 +115,7 @@ def test_antibiotic_type_uses_prefix_and_inclusive_timing_boundaries() -> None:
 
     assert result["EncounterEpicCsn"].unique().sort().to_list() == [1, 2, 3, 4]
     assert result.height == 8
-    assert set(result["criterion"].to_list()) == {"iv_dt", "culture_dt"}
+    assert set(result["criterion"].to_list()) == {"admin_dt", "culture_dt"}
     assert result["suspicion_infection_type"].unique().to_list() == [
         "IV+Culture"
     ]

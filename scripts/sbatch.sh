@@ -39,7 +39,8 @@ set -euo pipefail
 PIPELINE_PART=${PIPELINE_PART:-all}
 
 PROJECT_ROOT="/work/InternalMedicine/s223850/Sepsis"
-CLINICAL_RUN_ROOT="/work/InternalMedicine/s223850/Sepsis-data/data/output/output_data_phase4/clinical_runs/phase4_2026-06-05/first_per_organ_type"
+# CLINICAL_RUN_ROOT="/work/InternalMedicine/s223850/Sepsis-data/data/output/output_data_phase4/clinical_runs/phase4_2026-06-05/first_per_organ_type"
+CLINICAL_RUN_ROOT="/work/InternalMedicine/s223850/Sepsis-data/data/output/output_data_phase5/clinical_runs/phase4_2026-06-05/first_per_organ_type_si_all_anchors_3_septic_shock_pathways"
 PYTHON="/home2/s223850/.conda/envs/ED/bin/python"
 
 cd "$PROJECT_ROOT"

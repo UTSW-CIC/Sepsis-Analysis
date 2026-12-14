@@ -25,8 +25,14 @@ SEPSIS_ENCOUNTER_FILENAME = "df_sepsis_encounters.parquet"
 SEPSIS3_ASSOCIATION_FILENAME = "df_sepsis3_associations.parquet"
 VASOPRESSOR_EVIDENCE_FILENAME = "df_vasopressor_evidence.parquet"
 SEPSIS3_PATHWAY_COL = "sepsis_3_pathway"
-ORGAN_DYSFUNCTION_PATHWAY_VALUE = "hypotension_lactate_sepsis2"
+HYPOTENSION_PATHWAY_VALUE = "hypotension_sepsis2"
+LACTATE_PATHWAY_VALUE = "lactate_noncardiovascular_sepsis2"
 VASOPRESSORS_PATHWAY_VALUE = "infection_vasopressor"
+SEPSIS3_PATHWAY_GROUPS = [
+    "hypotension", "lactate", "vasopressors",
+    "hypotension+lactate", "hypotension+vasopressors",
+    "lactate+vasopressors", "hypotension+lactate+vasopressors", "neither",
+]
 
 
 @dataclass(frozen=True)
@@ -107,10 +113,11 @@ class Phase4AnalysisConfig:
             "icu_computed_category_reference": "arrival_plus_48h",
             "icu_status_nulls_in_barplots": "omitted",
             "icu_sepsis3_pathway_groups": {
-                "organ_dysfunction": ORGAN_DYSFUNCTION_PATHWAY_VALUE,
+                "hypotension": HYPOTENSION_PATHWAY_VALUE,
+                "lactate": LACTATE_PATHWAY_VALUE,
                 "vasopressors": VASOPRESSORS_PATHWAY_VALUE,
-                "both": "both computed pathways met",
-                "neither": "neither computed pathway met",
+                "combinations": "all met pathways, joined by + in the listed order",
+                "neither": "no computed pathway met",
             },
             "icu_sepsis3_pathway_percentage_denominator": (
                 "non-null ICU status within computed or billed Sepsis 3"

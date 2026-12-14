@@ -110,7 +110,7 @@ def validate_sepsis3_is_subset_of_sepsis2(
     *,
     config: SeveritySepsisConfig = severitysepsisconfig,
 ) -> ValidationResult:
-    """Require every Sepsis 3-positive encounter to be Sepsis 2-positive."""
+    """Legacy two-severity subset check; not valid for the vasopressor pathway."""
     required2 = {config.encounter_col, config.sepsis2_flag_col}
     required3 = {config.encounter_col, config.sepsis3_flag_col}
     valid = required2.issubset(sepsis2_summary.columns) and required3.issubset(
@@ -128,6 +128,56 @@ def validate_sepsis3_is_subset_of_sepsis2(
             & (pl.col(config.sepsis2_flag_col) != 1)
         ).is_empty()
     return _passed_or_raise("sepsis3_positive_is_subset_of_sepsis2", valid)
+
+
+def validate_sepsis3_pathway_evidence(
+    associations: pl.DataFrame,
+    infection_anchors: pl.DataFrame,
+    sepsis2_associations: pl.DataFrame,
+    *,
+    config: SeveritySepsisConfig = severitysepsisconfig,
+) -> ValidationResult:
+    """Require infection for every pathway and the appropriate organ evidence."""
+    keys = [config.encounter_col, config.infection_anchor_id_col]
+    pathway = config.sepsis3_pathway_col
+    organ = config.organ_episode_id_col
+    types = config.sepsis2_first_organ_types_col
+    allowed = [
+        "hypotension_sepsis2", "lactate_noncardiovascular_sepsis2",
+        "infection_vasopressor",
+    ]
+    required = {*keys, pathway, organ, types}
+    valid = required.issubset(associations.columns)
+    if valid:
+        valid = (
+            associations.filter(
+                pl.col(pathway).is_null() | ~pl.col(pathway).is_in(allowed)
+            ).is_empty()
+            and associations.join(
+                infection_anchors.select(keys).unique(), on=keys, how="anti",
+            ).is_empty()
+        )
+    if valid:
+        organ_paths = associations.filter(
+            pl.col(pathway) != "infection_vasopressor"
+        )
+        # Verify the organ association against the original Sepsis 2 evidence,
+        # not merely an encounter-level positive flag.
+        valid = organ_paths.join(
+            sepsis2_associations.select(*keys, organ, types).unique(),
+            on=[*keys, organ, types], how="anti",
+        ).is_empty()
+        noncardiac = [
+            name.value for name in config.organdysfunction_config.selected
+            if name.value != "cardiovascular"
+        ]
+        valid = valid and associations.filter(
+            (pl.col(pathway) == "lactate_noncardiovascular_sepsis2")
+            & ~pl.col(types).list.eval(
+                pl.element().is_in(noncardiac)
+            ).list.any().fill_null(False)
+        ).is_empty()
+    return _passed_or_raise("sepsis3_pathway_evidence_is_valid", valid)
 
 
 def validate_unique_association_grain(

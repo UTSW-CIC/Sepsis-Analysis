@@ -13,7 +13,9 @@ from .config import (
     INPATIENT_CATEGORY_COL,
     INPATIENT_POA_STATUS_COL,
     ICU_COL,
-    ORGAN_DYSFUNCTION_PATHWAY_VALUE,
+    HYPOTENSION_PATHWAY_VALUE,
+    LACTATE_PATHWAY_VALUE,
+    SEPSIS3_PATHWAY_GROUPS,
     SEPSIS3_ASSOCIATION_FILENAME,
     SEPSIS3_PATHWAY_COL,
     VASOPRESSORS_PATHWAY_VALUE,
@@ -391,7 +393,8 @@ def build_icu_sepsis3_pathway_counts(
     invalid_pathways = sorted(
         set(sepsis3_associations[SEPSIS3_PATHWAY_COL].drop_nulls().unique())
         - {
-            ORGAN_DYSFUNCTION_PATHWAY_VALUE,
+            HYPOTENSION_PATHWAY_VALUE,
+            LACTATE_PATHWAY_VALUE,
             VASOPRESSORS_PATHWAY_VALUE,
         }
     )
@@ -399,9 +402,12 @@ def build_icu_sepsis3_pathway_counts(
         raise ValueError(f"Unexpected Sepsis 3 pathways: {invalid_pathways}")
 
     pathway_flags = sepsis3_associations.group_by(ENCOUNTER_COL).agg(
-        (pl.col(SEPSIS3_PATHWAY_COL) == ORGAN_DYSFUNCTION_PATHWAY_VALUE)
+        (pl.col(SEPSIS3_PATHWAY_COL) == HYPOTENSION_PATHWAY_VALUE)
         .any()
-        .alias("organ_dysfunction_pathway_met"),
+        .alias("hypotension_pathway_met"),
+        (pl.col(SEPSIS3_PATHWAY_COL) == LACTATE_PATHWAY_VALUE)
+        .any()
+        .alias("lactate_pathway_met"),
         (pl.col(SEPSIS3_PATHWAY_COL) == VASOPRESSORS_PATHWAY_VALUE)
         .any()
         .alias("vasopressors_pathway_met"),
@@ -410,21 +416,22 @@ def build_icu_sepsis3_pathway_counts(
         cohort.join(pathway_flags, on=ENCOUNTER_COL, how="left", validate="1:1")
         .with_columns(
             pl.col(
-                "organ_dysfunction_pathway_met",
+                "hypotension_pathway_met",
+                "lactate_pathway_met",
                 "vasopressors_pathway_met",
             ).fill_null(False)
         )
         .with_columns(
-            pl.when(
-                pl.col("organ_dysfunction_pathway_met")
-                & pl.col("vasopressors_pathway_met")
+            pl.concat_str(
+                [
+                    pl.when(pl.col(f"{name}_pathway_met"))
+                    .then(pl.lit(name))
+                    .otherwise(pl.lit(None, dtype=pl.String))
+                    for name in ["hypotension", "lactate", "vasopressors"]
+                ],
+                separator="+", ignore_nulls=True,
             )
-            .then(pl.lit("both"))
-            .when(pl.col("organ_dysfunction_pathway_met"))
-            .then(pl.lit("organ_dysfunction"))
-            .when(pl.col("vasopressors_pathway_met"))
-            .then(pl.lit("vasopressors"))
-            .otherwise(pl.lit("neither"))
+            .replace("", "neither")
             .alias("pathway_group")
         )
     )
@@ -443,12 +450,7 @@ def build_icu_sepsis3_pathway_counts(
         how="vertical",
     ).filter(pl.col(ICU_COL).is_in([0, 1]))
 
-    pathway_groups = [
-        "organ_dysfunction",
-        "vasopressors",
-        "both",
-        "neither",
-    ]
+    pathway_groups = SEPSIS3_PATHWAY_GROUPS
     grid = (
         pl.DataFrame(
             {"classification_source": ["computed_sepsis3", "billed_sepsis3"]}

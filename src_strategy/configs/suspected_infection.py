@@ -37,6 +37,7 @@ class AntibioticBloodCultureConfig(BaseModel):
     culture_before_antibiotic_minutes: int = 72 * 60
     culture_after_antibiotic_minutes: int = 24 * 60
 
+    # Separate order and administration evidence anchors (owner, 2026-12-14).
     antibiotic_datetime_col: str = "iv_dt"
     administration_datetime_col: str = "admin_dt"
     antibiotic_time_source_col: str = "infect_dt_source"

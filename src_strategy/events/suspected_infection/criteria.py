@@ -368,8 +368,8 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
         )
         linked_administrations = (
             administration_rows.filter(pl.col(self.config.event_id).is_not_null())
-            .group_by(self.config.encounter_col, self.config.event_id)
-            .agg(pl.col(self.config.event_dt_col).min().alias("_admin_dt"))
+            .rename({self.config.event_dt_col: "_admin_dt"})
+            .unique()
         )
         unlinked_administrations = (
             administration_rows.filter(pl.col(self.config.event_id).is_null())
@@ -406,7 +406,7 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                 orders,
                 on=[self.config.encounter_col, self.config.event_id],
                 how="left",
-                validate="1:1",
+                validate="m:1",
             )
             .with_columns(
                 pl.coalesce("_order_dt", "_admin_dt").alias(
@@ -457,6 +457,13 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                 )
                 .alias("_infection_episode_id")
             )
+            .with_columns(
+                # Event_ID links the order; timestamp distinguishes its doses.
+                pl.concat_str(
+                    "_infection_episode_id", pl.lit("ADMIN"),
+                    pl.col("_admin_dt").cast(pl.String), separator="::",
+                ).alias("_administration_anchor_id"),
+            )
         )
         cultures = self._culture_orders_with_results(df)
 
@@ -473,6 +480,7 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
                     a._admin_dt,
                     a._infect_dt_source,
                     a._infection_episode_id AS _antibiotic_anchor_id,
+                    a._administration_anchor_id,
                     c._culture_key,
                     c._culture_id,
                     c._culture_dt,
@@ -505,10 +513,14 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             pairs.rename({"_encounter": self.config.encounter_col})
             .with_columns(
                 pl.concat_str(
-                    "_antibiotic_anchor_id",
+                    "_administration_anchor_id",
                     "_culture_anchor_id",
                     separator="::",
                 ).alias("_association_id"),
+                pl.col("_association_criterion_met_dt")
+                .min()
+                .over(self.config.encounter_col, "_administration_anchor_id")
+                .alias("_administration_criterion_met_dt"),
                 pl.col("_association_criterion_met_dt")
                 .min()
                 .over(
@@ -526,7 +538,7 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             )
         )
         antibiotic_rows = self._long_rows(
-            chosen_pair,
+            chosen_pair.filter(pl.col("_infect_dt_source") == "medication_order"),
             "_antibiotic_dt",
             config.antibiotic_datetime_col,
             config.long_value,
@@ -540,6 +552,25 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             ),
             administration_datetime_col="_admin_dt",
             antibiotic_time_source_col="_infect_dt_source",
+        )
+        administration_rows = self._long_rows(
+            chosen_pair.with_columns(
+                pl.when(pl.col("_infect_dt_source") == "medication_order")
+                .then(pl.lit("medication_administration"))
+                .otherwise(pl.lit("administration_fallback"))
+                .alias("_administration_source")
+            ),
+            "_admin_dt",
+            config.administration_datetime_col,
+            config.long_value,
+            infection_episode_id_col="_administration_anchor_id",
+            infection_association_id_col="_association_id",
+            evidence_event_id_col="_antibiotic_id",
+            infection_datetime_col="_admin_dt",
+            criterion_met_datetime_col="_administration_criterion_met_dt",
+            association_criterion_met_datetime_col="_association_criterion_met_dt",
+            administration_datetime_col="_admin_dt",
+            antibiotic_time_source_col="_administration_source",
         )
         culture_rows = self._long_rows(
             chosen_pair,
@@ -559,7 +590,9 @@ class AntibioticCultureCriterion(SuspectedInfectionCriterion):
             culture_result_datetime_col="_culture_result_dt",
             culture_result_status_col="_culture_result_status",
         )
-        return pl.concat([antibiotic_rows, culture_rows], how="vertical")
+        return pl.concat(
+            [antibiotic_rows, administration_rows, culture_rows], how="vertical"
+        )
 
 
 class LactateCultureCriterion(SuspectedInfectionCriterion):

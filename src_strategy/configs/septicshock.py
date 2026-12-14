@@ -43,7 +43,7 @@ class Lactate4Criteria(BaseModel):
 
 
 class Lactate2Criteria(BaseModel):
-    """Event-level lactate evidence for active Sepsis 3 Pathway A."""
+    """Lactate evidence paired with non-cardiovascular Sepsis 2 for Pathway 2."""
 
     lactate_threshold: float = 2.0
     event_type_value: str = "Lab Results"

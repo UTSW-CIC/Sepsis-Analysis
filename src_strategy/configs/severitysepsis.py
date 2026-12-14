@@ -1,7 +1,8 @@
 """
 Sepsis 1: suspected infection + two or more SIRS criteria
 Sepsis 2: suspected infection + one or more organ dysfunctions
-Sepsis 3: Sepsis 2 + septic shock
+Sepsis 3: infection-anchored Sepsis 2 + hypotension, non-cardiovascular
+Sepsis 2 + lactate >2, or qualifying vasopressor administration.
 """
 
 from math import isfinite

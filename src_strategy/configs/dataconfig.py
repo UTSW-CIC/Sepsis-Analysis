@@ -222,6 +222,12 @@ input_output_config_4 = DataInputOutputConfig(
     output_path=f'{env_settings.DATA_ABS_PATH}/data/output/output_data_phase4',
     input_file_names=input_filenames_v4
 )
+
+input_output_config_5 = DataInputOutputConfig(
+    data_path=f"{env_settings.DATA_ABS_PATH}/data/raw_data_phase4",
+    output_path=f'{env_settings.DATA_ABS_PATH}/data/output/output_data_phase5',
+    input_file_names=input_filenames_v4
+)
 data_config = DataConfig()
 
 bp_config = BloodPressureConfig()

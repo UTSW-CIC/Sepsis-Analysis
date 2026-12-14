@@ -304,7 +304,7 @@ owner separately authorizes data or notebook inspection.
 
 - [ ] Requirement clarifications answered and appended to this log.
 - [ ] New suspected-infection criterion implemented.
-- [ ] New Sepsis 3 pathway/composition implemented.
+- [x] New Sepsis 3 pathway/composition implemented (2026-12-14).
 - [x] SIRS respiratory-rate threshold updated.
 - [ ] Pulmonary-dysfunction criteria updated.
 - [ ] Organ-start-within-window rule implemented.
@@ -405,3 +405,144 @@ Approved but not yet implemented:
   Sepsis-3-is-a-subset-of-Sepsis-2 validation with pathway-aware validation.
 - Preserve the inclusive infection-anchor `-48/+48 hour` windows and all
   pathway-specific evidence IDs and timestamps.
+
+## 2026-12-14 three-pathway Sepsis 3 implementation
+
+The owner authorized implementation after reviewing the old/new diagrams and
+clarified an additional restriction: Pathway 2 must use Sepsis 2 established by
+an organ other than cardiovascular dysfunction. Lactate >2 already establishes
+cardiovascular Sepsis 2 and cannot alone establish Sepsis 3.
+
+Implemented independent OR pathways, each requiring a suspected-infection anchor:
+
+1. `hypotension_sepsis2`: Sepsis 2 plus retained hypotension, without requiring lactate.
+2. `lactate_noncardiovascular_sepsis2`: Sepsis 2 with pulmonary, renal,
+   hepatic, coagulation, or neurological evidence plus lactate >2.
+3. `infection_vasopressor`: qualifying administered vasopressor, without
+   requiring Sepsis 2.
+
+Preserved inclusive +/-48-hour anchor windows, occurrence-based association,
+the existing Sepsis 2 episode selection, and source evidence columns. Pathway 2
+checks the selected organ types on the same anchor/organ association. Repeated
+elevated lactates cannot substitute for a non-cardiovascular organ.
+
+Added a pathway-aware versioned-run validation gate. The older global subset
+validator remains available for legacy callers but is not used by the active
+pipeline. Analysis tables and figures distinguish seven nonempty pathway
+combinations plus neither. Historical two-pathway analysis inputs require
+regeneration; they are not silently reinterpreted as new criteria.
+
+Lowercased the owner's three-pathway algorithm label to satisfy existing
+validation. Dataset version remains manually maintained as requested.
+Preserved the owner's other entry-point and data-path edits.
+
+Validation: 345 tests passed, with the same six previously documented failures
+(loader filename contract, three encounter-exclusion expectations, stale run
+identity expectation, and SIRS filter default). Focused clinical checks passed,
+including all five non-cardiovascular organs, cardiovascular-only rejection,
+missing organ types, repeated lactates, independent pathway boundaries,
+infection-anchor linkage, vasopressor independence, and pathway validation.
+Analysis tests cover all eight mutually exclusive pathway combinations.
+No patient-data pipeline was run or saved clinical outputs regenerated.
+
+## 2026-12-14 separate antibiotic order and administration anchors
+
+Owner clarification and authorization: use both the linked IV antibiotic order
+and each qualifying administration as separate infection anchors, alongside
+the culture order. This supersedes the earlier order-preferred/fallback-only
+anchor decision above. Pair qualification still uses administration minus
+72 hours through plus 24 hours, inclusive; other infection pathways are unchanged.
+
+Implemented in the antibiotic/culture criterion:
+
+- `criterion=iv_dt` now represents only an available medication order;
+  `criterion=admin_dt` represents the independent administration anchor.
+- Missing order time creates administration and culture rows only. The existing
+  `administration_fallback` provenance is retained for missing orders; otherwise
+  administration rows carry `medication_administration`.
+- Retain distinct administration timestamps under the same source Event_ID
+  instead of selecting the earliest dose. Administration identity includes
+  the linked source ID and timestamp; exact duplicate rows are collapsed.
+  Source IDs are retained in `evidence_event_id`; existing missing-ID row-key
+  fallbacks remain in use.
+- Association IDs identify administration/culture pairs. Shared order and
+  culture anchors deduplicate downstream, including when order and
+  administration have the same timestamp. No downstream window logic changed.
+- One order, one administration, and three eligible cultures yield nine
+  traceability rows and five unique anchors. A pair without an order yields
+  two traceability rows.
+- Per-association completion and earliest completion per unique anchor remain
+  separate from the retrospective anchor timestamp.
+
+Focused validation: 67 suspected-infection and Sepsis 1/2/3 tests passed.
+Coverage includes same-time order/admin anchors, repeated doses sharing an
+order, duplicate input rows, input-order independence, later-dose-only culture
+qualification, missing orders/IDs, shared cultures, and a Sepsis 1 case captured
+only by the administration anchor's existing +/-24-hour overlap window.
+The lactate/culture tests remain unchanged and pass. `git diff --check` passed.
+Patient data was not inspected or processed. Regenerate infection evidence and
+downstream classification/analysis artifacts together; historical `iv_dt`
+fallback rows must not be mixed with the new evidence grain.
+
+Final full-suite validation: 349 passed, with the same six pre-existing failures
+listed above (loader filename contract, three encounter-exclusion expectations,
+run-identity expectation, and SIRS filter default). No new failures remain.
+
+## 2026-12-14 shareable encounter outcome export
+
+Owner request: move the notebook's encounter-level outcome CSV into the active
+Phase 4 pipeline, adding independent evidence columns for first onset and
+maximum severity. Reviewed only notebook code cells, not cached patient outputs.
+
+Clarifications explicitly answered "Yes" before implementation authorization:
+
+1. POA/NPOA uses earliest sepsis onset across all severities. Arrival +48 hours
+   is primary, and inpatient-admission-based status is retained separately.
+2. Maximum-severity evidence comes from the earliest occurrence of that maximum
+   severity, retaining all supporting associations tied at that onset.
+
+Implementation:
+
+- Reuse `df_sepsis_encounters` for maximum severity, earliest-evidence onset,
+  and primary categorization; no clinical classification/window logic changes.
+- Build one report row per included encounter, including no-sepsis encounters.
+  Encounters removed by the upstream approved exclusions remain excluded.
+- Keep `EncounterEpicCsn` and `sepsis_categorization` from the notebook's export
+  contract; add `sepsis_score`, `sepsis_dt`, `max_severity_dt`, arrival/admission
+  timestamps, billed `Sepsis_Category`, `poa_status_arrival_48h`, and
+  `poa_status_admission`. Both POA boundaries are inclusive. No-sepsis rows have
+  score 0, category `No Sepsis`, and null onset/evidence/POA statuses. Missing
+  admission leaves admission-based POA null rather than guessing NPOA.
+- Add `first_onset_suspected_infection_criteria`, `first_onset_sepsis_criteria`,
+  `max_severity_suspected_infection_criteria`, and `max_severity_sepsis_criteria`.
+  First-onset ties across severities are retained; maximum-severity columns
+  exclude lower-severity and later maximum-severity associations.
+- Include `first_onset_evidence_json` and `max_severity_evidence_json` as JSON
+  arrays in CSV cells to preserve each tied infection/clinical association,
+  anchor identity, timestamps, and available source evidence without a Cartesian
+  product of independent criteria lists. Details reference the saved anchor and
+  infection evidence tables. Association details describe evidence supporting
+  retrospective onset, not necessarily abnormalities simultaneous at onset.
+- For Sepsis 1, attach SIRS component flags/score at its contributing episode
+  start from `df_sirs`. An absent exact-time observation is explicitly labeled
+  as unavailable; no stale observation or clinical state is inferred.
+- Save `sepsis_outcome.csv` and `df_sepsis_outcome.parquet` in the versioned run
+  directory, include both in the manifest, and validate CSV round-trip before
+  publication. Keep development-mode clinical output saving disabled.
+- Require summary severity/onset to agree with associations and require all
+  association anchors to exist. Deterministic sorting/deduplication preserves
+  all distinct tied evidence while avoiding identical repeated references.
+
+Files: new `src_strategy/events/sepsis/outcome_export.py`, package exports,
+`main_strategy_phase4.py`, and `tests/test_sepsis_outcome_export.py`.
+Initial synthetic tests cover independent first/max onset, tied shock pathways,
+ties across severities, inclusive primary/admission POA boundaries, missing
+admission, no-sepsis/empty cohorts, duplicate/input-order independence, missing
+anchors, inconsistent summaries, and JSON/CSV round-trip. Notebook unchanged;
+no patient-data pipeline was run. Reports remain sensitive encounter-level
+artifacts and should be shared only through approved channels.
+
+Final validation: 352 tests passed; the same six pre-existing failures remain
+(loader filename contract, three encounter-exclusion tests, run-identity
+expectation, SIRS filter default). All new export tests passed. Python
+compilation and `git diff --check` passed. No patient outputs generated.

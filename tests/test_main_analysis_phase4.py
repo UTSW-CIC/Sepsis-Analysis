@@ -161,7 +161,7 @@ def _sepsis3_associations() -> pl.DataFrame:
         {
             "EncounterEpicCsn": [4, 4],
             "sepsis_3_pathway": [
-                "hypotension_lactate_sepsis2",
+                "hypotension_sepsis2",
                 "infection_vasopressor",
             ],
         },
@@ -292,11 +292,11 @@ def test_analysis_tables_are_aggregate_and_cover_active_analyses() -> None:
     )
 
     pathway_counts = tables["icu_sepsis3_pathway_counts"]
-    assert pathway_counts.height == 16
+    assert pathway_counts.height == 32
     assert (
         pathway_counts.filter(
             (pl.col("classification_source") == "computed_sepsis3")
-            & (pl.col("pathway_group") == "both")
+            & (pl.col("pathway_group") == "hypotension+vasopressors")
             & (pl.col("icu_status") == 1)
         )["encounter_count"].item()
         == 1
@@ -424,9 +424,9 @@ def test_icu_sepsis3_pathways_are_mutually_exclusive() -> None:
         {
             "EncounterEpicCsn": [1, 2, 3, 3],
             "sepsis_3_pathway": [
-                "hypotension_lactate_sepsis2",
+                "hypotension_sepsis2",
                 "infection_vasopressor",
-                "hypotension_lactate_sepsis2",
+                "hypotension_sepsis2",
                 "infection_vasopressor",
             ],
         },
@@ -435,7 +435,7 @@ def test_icu_sepsis3_pathways_are_mutually_exclusive() -> None:
 
     counts = build_icu_sepsis3_pathway_counts(cohort, associations)
 
-    assert counts.height == 16
+    assert counts.height == 32
     assert (
         counts.group_by("classification_source")
         .agg(pl.col("encounter_count").sum())
@@ -451,7 +451,39 @@ def test_icu_sepsis3_pathways_are_mutually_exclusive() -> None:
     assert billed_neither["encounter_count"].item() == 1
     computed_both = counts.filter(
         (pl.col("classification_source") == "computed_sepsis3")
-        & (pl.col("pathway_group") == "both")
+        & (pl.col("pathway_group") == "hypotension+vasopressors")
         & (pl.col("icu_status") == 1)
     )
     assert computed_both["encounter_count"].item() == 1
+
+
+def test_icu_sepsis3_reports_all_eight_pathway_combinations() -> None:
+    from src_strategy.analysis.config import SEPSIS3_PATHWAY_GROUPS
+    labels = [
+        "hypotension_sepsis2",
+        "lactate_noncardiovascular_sepsis2",
+        "infection_vasopressor",
+    ]
+    cohort = pl.DataFrame({
+        "EncounterEpicCsn": list(range(8)),
+        "calculated_sepsis_severity": [3] * 7 + [2],
+        "billed_sepsis_severity": [3] * 8,
+        "ICU_YN": [1] * 8,
+    })
+    masks = [1, 2, 4, 3, 5, 6, 7, 0]
+    rows = [
+        (index, label)
+        for index, mask in enumerate(masks)
+        for bit, label in enumerate(labels)
+        if mask & (1 << bit)
+    ]
+    associations = pl.DataFrame(
+        rows, schema=["EncounterEpicCsn", "sepsis_3_pathway"], orient="row",
+    )
+    counts = build_icu_sepsis3_pathway_counts(cohort, associations)
+    billed = counts.filter(
+        (pl.col("classification_source") == "billed_sepsis3")
+        & (pl.col("icu_status") == 1)
+    )
+    assert set(billed["pathway_group"]) == set(SEPSIS3_PATHWAY_GROUPS)
+    assert billed["encounter_count"].to_list() == [1] * 8
