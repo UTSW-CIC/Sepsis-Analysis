@@ -650,3 +650,35 @@ Validation: 37 focused tests passed; the complete `tests/` suite had 358
 passes and the same six documented unrelated failures. Python compilation and
 `git diff --check` passed. The entire patient pipeline was not rerun, and the
 existing `.incomplete` bundle was not modified.
+
+## 2026-12-15 determining-evidence outcome export correction
+
+The completed rerun produced a 15.54-GB `sepsis_outcome.csv` despite having the
+correct grain of 15,040 rows for 15,040 encounters. Aggregate-only inspection
+showed that `first_onset_evidence_json` and `max_severity_evidence_json`
+contained 2.63 GB and 2.82 GB of unescaped JSON respectively, with one cell as
+large as 163 MB. CSV quote escaping expanded these payloads further. The cause
+was the prior approved implementation retaining every distinct association
+tied at the first/max onset timestamp; the owner clarified that the intended
+output is the single association that determined each onset, not all timestamp
+ties.
+
+Implementation now selects one first-onset association and one earliest
+maximum-severity association per encounter. Candidates must match the relevant
+onset timestamp and are ordered by earliest criterion-completion time, lowest
+infection-anchor ID, lowest clinical-evidence identifier, and severity as a
+final deterministic fallback. Sepsis 1 completion uses the later of infection
+criterion completion and SIRS episode start; Sepsis 2 uses the later of
+infection criterion completion and organ-episode start; Sepsis 3 uses its
+explicit criterion-completion timestamp. Selection occurs before SIRS detail
+attachment and JSON encoding, so every positive encounter has exactly one JSON
+object in each evidence array. Independent association Parquets remain the
+complete audit trail.
+
+Synthetic tests now cover one-object first/max payloads, different
+criterion-completion times, exact completion ties resolved by anchor/evidence
+ID, input-order and duplicate independence, CSV round-trip, negative/empty
+cohorts, missing anchors, and inconsistent summaries. Focused tests: 32 passed.
+Complete `tests/` suite: 359 passed with the same six documented unrelated
+failures. Compilation and `git diff --check` passed. Patient outputs were not
+rewritten and the pipeline was not rerun for this correction.

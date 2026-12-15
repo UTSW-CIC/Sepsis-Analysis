@@ -20,10 +20,10 @@ def build_sepsis_outcome_export(
 ) -> pl.DataFrame:
     """Report first onset independently of maximum severity.
 
-    Evidence describes the associations supporting the retrospective onset,
-    not necessarily simultaneous abnormalities at that timestamp. All ties
-    are retained. JSON arrays preserve which infection and clinical evidence
-    belong together; the separate criteria columns are readable summaries.
+    Evidence describes one deterministic association that established the
+    retrospective onset, not necessarily simultaneous abnormalities at that
+    timestamp. Timestamp ties are resolved by earliest criterion completion,
+    then infection-anchor and clinical-evidence identifiers.
     """
     enc = config.encounter_col
     infection = config.suspected_infection_config
@@ -109,9 +109,17 @@ def build_sepsis_outcome_export(
     if missing_anchor_count:
         raise ValueError("Outcome associations must reference existing infection anchors")
 
+    canonical_anchors = infection_anchors.select(
+        enc,
+        anchor,
+        infection.infection_episode_id_col,
+        pl.col(infection.criterion_met_datetime_col).alias(
+            "_infection_criterion_met"
+        ),
+    )
     frames = []
     for level, associations, onset_col in association_specs:
-        selected = (
+        candidates = (
             associations.join(selection, on=enc, how="inner", validate="m:1")
             .filter(
                 (pl.col(onset_col) == pl.col("sepsis_dt"))
@@ -120,6 +128,13 @@ def build_sepsis_outcome_export(
                     & (pl.col(onset_col) == pl.col("_max_onset"))
                 )
             )
+            .drop(infection.infection_episode_id_col, strict=False)
+            .join(
+                canonical_anchors,
+                on=[enc, anchor],
+                how="left",
+                validate="m:1",
+            )
             .with_columns(
                 (pl.col(onset_col) == pl.col("sepsis_dt")).alias("_is_first"),
                 (
@@ -127,8 +142,54 @@ def build_sepsis_outcome_export(
                     & (pl.col(onset_col) == pl.col("_max_onset"))
                 ).alias("_is_max"),
             )
-            .drop("sepsis_score", "sepsis_dt", "_max_onset")
         )
+        if level == 1:
+            evidence_id_col = config.sirs_episode_id_col
+            criterion_met = pl.max_horizontal(
+                "_infection_criterion_met", "sirs_episode_start"
+            )
+        elif level == 2:
+            evidence_id_col = config.organ_episode_id_col
+            criterion_met = pl.max_horizontal(
+                "_infection_criterion_met", "organ_episode_start"
+            )
+        else:
+            evidence_id_col = "shock_evidence_key"
+            criterion_met = pl.col(config.sepsis3_criterion_met_dt_col)
+        candidates = candidates.with_columns(
+            criterion_met.alias("_selection_criterion_met"),
+            pl.col(evidence_id_col).cast(pl.String).alias("_selection_evidence_id"),
+        )
+        if candidates.filter(
+            pl.any_horizontal(
+                pl.col("_selection_criterion_met").is_null(),
+                pl.col("_selection_evidence_id").is_null(),
+            )
+        ).height:
+            raise ValueError(
+                f"Sepsis {level} onset candidates require criterion-completion "
+                "and evidence identifiers"
+            )
+
+        sort_columns = [
+            enc,
+            "_selection_criterion_met",
+            anchor,
+            "_selection_evidence_id",
+        ]
+        first_selected = (
+            candidates.filter(pl.col("_is_first"))
+            .sort(sort_columns)
+            .unique(subset=enc, keep="first", maintain_order=True)
+            .with_columns(pl.lit("first").alias("_selection_type"))
+        )
+        maximum_selected = (
+            candidates.filter(pl.col("_is_max"))
+            .sort(sort_columns)
+            .unique(subset=enc, keep="first", maintain_order=True)
+            .with_columns(pl.lit("maximum").alias("_selection_type"))
+        )
+        selected = pl.concat([first_selected, maximum_selected])
         if level == 1 and sirs_observations is not None:
             sirs = config.sirs_config
             # Match the contributing SIRS episode start, not retrospective
@@ -144,8 +205,8 @@ def build_sepsis_outcome_export(
                 how="left",
                 validate="m:1",
             )
-        # The saved anchor table links these records back to full infection
-        # association evidence, including repeated order/admin/culture pairs.
+        # The saved anchor table and independent association tables retain the
+        # complete evidence; this report includes only the determining row.
         infection_label = pl.concat_str(
             infection.value_type_col, infection.variable_name_col, separator=" / "
         )
@@ -176,15 +237,10 @@ def build_sepsis_outcome_export(
                 ))
                 .otherwise(pl.lit("")),
             )
-        records = selected.drop(
-            infection.infection_episode_id_col, strict=False,
-        ).join(
-            infection_anchors.select(enc, anchor, infection.infection_episode_id_col),
-            on=[enc, anchor], how="left", validate="m:1",
-        )
+        records = selected.drop("sepsis_score", "sepsis_dt", "_max_onset")
         payload_cols = [
             column for column in records.columns
-            if column not in {enc, "_is_first", "_is_max"}
+            if column != enc and not column.startswith("_")
         ]
         frames.append(records.select(
             enc,
@@ -192,6 +248,10 @@ def build_sepsis_outcome_export(
             pl.col(onset_col).alias("_onset"),
             "_is_first",
             "_is_max",
+            "_selection_type",
+            "_selection_criterion_met",
+            anchor,
+            "_selection_evidence_id",
             infection_label.alias("_infection"),
             clinical_label.alias("_criteria"),
             pl.struct(
@@ -199,9 +259,24 @@ def build_sepsis_outcome_export(
                 pl.col(payload_cols),
             ).struct.json_encode().alias("_evidence"),
         ))
-    records = pl.concat(frames, how="vertical")
-    first = records.filter(pl.col("_is_first"))
-    maximum = records.filter(pl.col("_is_max"))
+    records = (
+        pl.concat(frames, how="vertical")
+        .sort(
+            enc,
+            "_selection_type",
+            "_selection_criterion_met",
+            anchor,
+            "_selection_evidence_id",
+            "_severity",
+        )
+        .unique(
+            subset=[enc, "_selection_type"],
+            keep="first",
+            maintain_order=True,
+        )
+    )
+    first = records.filter(pl.col("_selection_type") == "first")
+    maximum = records.filter(pl.col("_selection_type") == "maximum")
     for prefix, selected in [("first_onset", first), ("max_severity", maximum)]:
         evidence = selected.group_by(enc).agg(
             pl.col("_onset").min().alias(f"{prefix}_dt"),

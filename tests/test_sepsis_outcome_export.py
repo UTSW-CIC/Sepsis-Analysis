@@ -26,8 +26,8 @@ def inputs():
         "ICU_YN": [0] * 5,
         "Sepsis_Category": ["POA-3", "NPOA-3", None, "POA-2", "POA-3"],
     })
-    # A later maximum must not replace first-onset evidence. Both tied maximum
-    # pathways survive, but an even later association does not enter the report.
+    # A later maximum must not replace first-onset evidence. Tied onset rows
+    # are resolved by criterion completion; later associations are excluded.
     rows = {
         1: [(1, 1, "SIRS")],
         2: [(4, 48, "renal"), (5, 0, "pulmonary")],
@@ -45,12 +45,17 @@ def inputs():
             "criterion": ["admin_dt"] * len(values),
             "suspicion_infection_type": ["IV+Culture"] * len(values),
             "infect_dt": [START + timedelta(hours=v[1]) for v in values],
+            "criterion_met_dt": [
+                START + timedelta(hours=v[1] + 0.5) for v in values
+            ],
             f"sepsis_{level}_earliest_evidence_dt": [START + timedelta(hours=v[1]) for v in values],
         })
         if level == 1:
             frame = frame.with_columns(
                 pl.col("infect_dt").alias("sirs_episode_start"),
-                pl.lit(1).alias("sirs_episode_id"),
+                pl.int_range(1, pl.len() + 1).cast(pl.Int64).alias(
+                    "sirs_episode_id"
+                ),
             )
         if level >= 2:
             frame = frame.with_columns(
@@ -59,9 +64,33 @@ def inputs():
                     for v in values
                 ], dtype=pl.List(pl.String)),
             )
+        if level == 2:
+            frame = frame.with_columns(
+                (pl.col("infect_dt") + timedelta(hours=2)).alias(
+                    "organ_episode_start"
+                ),
+                pl.int_range(1, pl.len() + 1).cast(pl.Int64).alias(
+                    "organ_episode_id"
+                ),
+            )
         if level == 3:
+            completion_offsets = [
+                2 if v[0] == 1 and v[2] == "infection_vasopressor" else 1
+                for v in values
+            ]
             frame = frame.with_columns(
                 pl.Series("sepsis_3_pathway", [v[2] for v in values]),
+                pl.Series(
+                    "sepsis_3_criterion_met_dt",
+                    [
+                        START + timedelta(hours=v[1] + offset)
+                        for v, offset in zip(values, completion_offsets)
+                    ],
+                ),
+                pl.Series(
+                    "shock_evidence_key",
+                    [f"{v[2]}:{index}" for index, v in enumerate(values, 1)],
+                ),
                 # Mixed pathway schemas can leave this null; canonical anchors
                 # must restore provenance for every association.
                 pl.lit(None, dtype=pl.String).alias("infection_episode_id"),
@@ -76,9 +105,17 @@ def inputs():
             .cast(pl.Int8).alias(f"sepsis_{level}_flag")
         )
         summaries.append(summary)
-        anchor_rows.append(frame.select("EncounterEpicCsn", "infection_anchor_id").with_columns(
-            pl.col("infection_anchor_id").cast(pl.String).alias("infection_episode_id")
-        ))
+        anchor_rows.append(
+            frame.select(
+                "EncounterEpicCsn",
+                "infection_anchor_id",
+                "criterion_met_dt",
+            ).with_columns(
+                pl.col("infection_anchor_id")
+                .cast(pl.String)
+                .alias("infection_episode_id")
+            )
+        )
     final = build_final_sepsis_encounter_summary(encounters, *summaries)
     sirs = pl.DataFrame({
         "EncounterEpicCsn": [1], "Event_DateTime": [START + timedelta(hours=1)],
@@ -88,7 +125,7 @@ def inputs():
     return final, frames, pl.concat(anchor_rows), sirs
 
 
-def test_export_separates_first_and_maximum_and_retains_ties(tmp_path):
+def test_export_selects_determining_first_and_maximum_evidence(tmp_path):
     final, frames, anchors, sirs = inputs()
     result = build_sepsis_outcome_export(final, *frames, anchors, sirs_observations=sirs)
     assert result.height == 5
@@ -103,10 +140,14 @@ def test_export_separates_first_and_maximum_and_retains_ties(tmp_path):
     assert "lactate_noncardiovascular" not in first["max_severity_sepsis_criteria"]
     assert len(json.loads(first["first_onset_evidence_json"])) == 1
     maximum = json.loads(first["max_severity_evidence_json"])
-    assert len(maximum) == 2
+    assert len(maximum) == 1
+    assert maximum[0]["sepsis_3_pathway"] == "hypotension_sepsis2"
     assert all(row["infection_episode_id"] for row in maximum)
+    for row in result.filter(pl.col("sepsis_score") > 0).iter_rows(named=True):
+        assert len(json.loads(row["first_onset_evidence_json"])) == 1
+        assert len(json.loads(row["max_severity_evidence_json"])) == 1
     tied = result.row(4, named=True)
-    assert {r["severity"] for r in json.loads(tied["first_onset_evidence_json"])} == {2, 3}
+    assert {r["severity"] for r in json.loads(tied["first_onset_evidence_json"])} == {3}
     assert {r["severity"] for r in json.loads(tied["max_severity_evidence_json"])} == {3}
     no_sepsis = result.row(2, named=True)
     for column in ["sepsis_dt", "max_severity_dt", "first_onset_evidence_json", "poa_status_arrival_48h"]:
@@ -117,6 +158,40 @@ def test_export_separates_first_and_maximum_and_retains_ties(tmp_path):
     # Ordering and duplicate references cannot change the report.
     shuffled = [pl.concat([f.reverse(), f.head(1)]) for f in frames]
     assert build_sepsis_outcome_export(final.reverse(), *shuffled, anchors, sirs_observations=sirs).equals(result)
+
+
+def test_export_exact_tie_uses_lowest_anchor_then_evidence_id():
+    final, frames, anchors, sirs = inputs()
+    sepsis3 = frames[2].with_columns(
+        pl.when(
+            (pl.col("EncounterEpicCsn") == 1)
+            & (
+                pl.col("sepsis_3_earliest_evidence_dt")
+                == START + timedelta(hours=72)
+            )
+        )
+        .then(pl.lit(START + timedelta(hours=73)))
+        .otherwise(pl.col("sepsis_3_criterion_met_dt"))
+        .alias("sepsis_3_criterion_met_dt")
+    )
+
+    result = build_sepsis_outcome_export(
+        final,
+        frames[0],
+        frames[1],
+        sepsis3,
+        anchors,
+        sirs_observations=sirs,
+    )
+    maximum = json.loads(
+        result.filter(pl.col("EncounterEpicCsn") == 1)[
+            "max_severity_evidence_json"
+        ].item()
+    )
+
+    assert len(maximum) == 1
+    assert maximum[0]["infection_anchor_id"] == 30
+    assert maximum[0]["sepsis_3_pathway"] == "infection_vasopressor"
 
 
 def test_export_all_negative_and_empty_cohorts(tmp_path):
