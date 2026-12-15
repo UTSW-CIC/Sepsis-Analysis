@@ -588,3 +588,65 @@ larger patch writes even though filesystem-level capacity appeared available.
 Two affected tracked files were immediately restored byte-for-byte from HEAD in
 small patch chunks before their intended edits were reapplied. Tests were run
 with bytecode/cache writes disabled and temporary test files under `/tmp`.
+
+## 2026-12-15 Sepsis 3 association OOM and approved redesign
+
+The manual Phase 5 run was confirmed by the Linux kernel log to have been
+terminated by the global OOM killer while writing
+`df_sepsis3_associations.parquet`. The killed Python process had
+`anon-rss:256140336kB` (approximately 256.1 GB / 244.3 GiB). The partial
+11.63-GB file has no closing Parquet footer and is unusable; the bundle
+correctly remains `.incomplete` because publication/finalization was never
+reached.
+
+Aggregate, identifier-free inspection found 1,271,337 infection anchors and
+1,243,621 qualifying vasopressor points. Pairing every anchor with every
+vasopressor administration in the same encounter and inclusive +/-48-hour
+window produces 65,880,437 Pathway 3 pairs. These are evidence combinations,
+not distinct Sepsis 3 cases, and the wide association schema repeats both
+sides' payload across those combinations.
+
+Owner approval: redesign Pathway 3 at one classification row per infection
+anchor. Continue evaluating every infection anchor and retain every qualifying
+vasopressor administration in its independent evidence table. For each
+positive anchor, retain the earliest qualifying vasopressor that completes the
+criterion, its shock-point ID, administration time, anchor ID, and pathway,
+using deterministic tie-breaking. Preserve full raw evidence separately rather
+than materializing all possible anchor-event pairs. Before implementation,
+validate encounter flags and earliest onset against a count/existence-based
+oracle and add row-grain, window-boundary, provenance, tie, and memory/cardinality
+regression tests.
+
+This approval resolves the output-grain question as one Pathway 3 result per
+infection anchor, not one per suspected-infection episode. Approval of the
+design was not treated as separate authorization to implement it.
+
+Implementation was explicitly authorized on 2026-12-15. Pathway 3 now builds
+a combined, time-sorted anchor/vasopressor query table and uses an inclusive
+fixed rolling window per encounter. It selects the earliest qualifying
+administration per infection anchor, breaking equal-administration ties by the
+lowest shock-point ID. The independent vasopressor evidence table remains
+unchanged and continues to retain every qualifying event.
+
+To avoid silently changing downstream onset or POA results, each reduced row
+also retains the minimum earliest-evidence timestamp and minimum
+criterion-completion timestamp across all qualifying vasopressors. A separate
+`vasopressor_earliest_evidence_shock_point_id` identifies the event producing
+the former when it differs from the selected earliest administration. Runtime
+validation requires no more than one vasopressor Pathway 3 association per
+infection anchor and non-null selected/earliest-evidence shock-point IDs.
+
+An initial DuckDB grouped range-join implementation was rejected during
+full-cohort validation because its internal join state still exhausted the
+interactive environment at about 20 GB. The rolling implementation completed
+the same read-only full-cohort check in about 3.2 seconds with a measured peak
+RSS of 18,991,372 kB (about 18.1 GiB), no swap, and no output writes. It reduced
+65,880,437 qualifying pairs to 511,824 rows for 511,824 positive infection
+anchors. Synthetic regression tests compare timestamp minima against the old
+all-pairs oracle and cover inclusive boundaries, deterministic ties, provenance,
+one-row-per-anchor validation, and all three pathways.
+
+Validation: 37 focused tests passed; the complete `tests/` suite had 358
+passes and the same six documented unrelated failures. Python compilation and
+`git diff --check` passed. The entire patient pipeline was not rerun, and the
+existing `.incomplete` bundle was not modified.

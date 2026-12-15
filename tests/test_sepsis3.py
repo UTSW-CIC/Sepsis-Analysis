@@ -211,11 +211,100 @@ def test_vasopressor_pathway_uses_inclusive_administration_window() -> None:
         vasopressor_rows=[(-60, -48), (0, 48), (0, 48.1)]
     )
 
-    assert associations.height == 2
+    assert associations.height == 1
     assert associations["vasopressor_administration_time"].to_list() == [
         START - timedelta(hours=48),
-        START + timedelta(hours=48),
     ]
+    earliest_id = "vasopressor_earliest_evidence_shock_point_id"
+    assert associations[earliest_id].to_list() == [1]
+
+
+def test_vasopressor_pathway_reduces_to_one_row_without_changing_times() -> None:
+    associations = _associations(
+        vasopressor_rows=[(20, -10), (-30, 10), (-40, 48.1)]
+    )
+
+    assert associations.height == 1
+    # The earliest administration is the deterministic representative row.
+    assert associations["shock_point_id"].to_list() == [1]
+    assert associations["vasopressor_administration_time"].to_list() == [
+        START - timedelta(hours=10)
+    ]
+    # Independent reductions preserve the old all-pairs timestamp minima.
+    earliest_id = "vasopressor_earliest_evidence_shock_point_id"
+    assert associations[earliest_id].to_list() == [2]
+    assert associations["sepsis_3_dt"].to_list() == [
+        START - timedelta(hours=30)
+    ]
+    assert associations["sepsis_3_criterion_met_dt"].to_list() == [
+        START + timedelta(hours=1)
+    ]
+
+
+def test_vasopressor_representative_tie_uses_lowest_shock_point_id() -> None:
+    associations = _associations(vasopressor_rows=[(5, 10), (-5, 10)])
+
+    assert associations.height == 1
+    assert associations["shock_point_id"].to_list() == [1]
+    earliest_id = "vasopressor_earliest_evidence_shock_point_id"
+    assert associations[earliest_id].to_list() == [2]
+
+
+def test_vasopressor_reduction_matches_all_pairs_timestamp_oracle() -> None:
+    second = _anchors().with_columns(
+        pl.lit(2, dtype=pl.Int64).alias("infection_anchor_id"),
+        (pl.col("infect_dt") + timedelta(hours=100)).alias("infect_dt"),
+        (pl.col("criterion_met_dt") + timedelta(hours=100)).alias(
+            "criterion_met_dt"
+        ),
+    )
+    anchors = pl.concat([_anchors(), second])
+    points = _vasopressors(
+        [(-60, -48), (20, 10), (-30, 48), (50, 52), (90, 100), (0, 148)]
+    )
+    result = build_sepsis3_associations(
+        anchors,
+        _sepsis2([]),
+        _hypotension([]),
+        _lactate([]),
+        points,
+    ).sort("infection_anchor_id")
+
+    oracle = (
+        anchors.with_columns(
+            (pl.col("infect_dt") - timedelta(hours=48)).alias("window_start"),
+            (pl.col("infect_dt") + timedelta(hours=48)).alias("window_end"),
+        )
+        .join(points, on="EncounterEpicCsn", how="inner")
+        .filter(
+            pl.col("vasopressor_administration_time").is_between(
+                "window_start", "window_end", closed="both"
+            )
+        )
+        .with_columns(
+            pl.min_horizontal("infect_dt", "vasopressor_anchor_time").alias(
+                "legacy_sepsis_3_dt"
+            ),
+            pl.max_horizontal(
+                "criterion_met_dt", "vasopressor_administration_time"
+            ).alias("legacy_criterion_met_dt"),
+        )
+        .group_by("infection_anchor_id")
+        .agg(
+            pl.col("legacy_sepsis_3_dt").min(),
+            pl.col("legacy_criterion_met_dt").min(),
+        )
+        .sort("infection_anchor_id")
+    )
+
+    assert result.height == anchors.height
+    assert result["sepsis_3_dt"].to_list() == oracle[
+        "legacy_sepsis_3_dt"
+    ].to_list()
+    assert result["sepsis_3_criterion_met_dt"].to_list() == oracle[
+        "legacy_criterion_met_dt"
+    ].to_list()
+    assert result["shock_point_id"].to_list() == [1, 4]
 
 
 def test_or_composition_retains_all_three_pathways_and_summary_counts() -> None:
@@ -315,3 +404,9 @@ def test_pathway_validation_rejects_cardiovascular_only_lactate_evidence() -> No
     assert validate_sepsis3_pathway_evidence(
         pressor_only, _anchors(), _sepsis2([])
     ).passed
+    with pytest.raises(RunValidationError):
+        validate_sepsis3_pathway_evidence(
+            pl.concat([pressor_only, pressor_only]),
+            _anchors(),
+            _sepsis2([]),
+        )

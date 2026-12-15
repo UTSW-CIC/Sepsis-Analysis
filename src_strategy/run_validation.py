@@ -142,11 +142,20 @@ def validate_sepsis3_pathway_evidence(
     pathway = config.sepsis3_pathway_col
     organ = config.organ_episode_id_col
     types = config.sepsis2_first_organ_types_col
+    shock_point = config.shock_point_id_col
+    earliest_shock_point = "vasopressor_earliest_evidence_shock_point_id"
     allowed = [
         "hypotension_sepsis2", "lactate_noncardiovascular_sepsis2",
         "infection_vasopressor",
     ]
-    required = {*keys, pathway, organ, types}
+    required = {
+        *keys,
+        pathway,
+        organ,
+        types,
+        shock_point,
+        earliest_shock_point,
+    }
     valid = required.issubset(associations.columns)
     if valid:
         valid = (
@@ -161,9 +170,22 @@ def validate_sepsis3_pathway_evidence(
         organ_paths = associations.filter(
             pl.col(pathway) != "infection_vasopressor"
         )
+        vasopressor_paths = associations.filter(
+            pl.col(pathway) == "infection_vasopressor"
+        )
+        valid = (
+            vasopressor_paths.select(keys).n_unique()
+            == vasopressor_paths.height
+            and vasopressor_paths.filter(
+                pl.any_horizontal(
+                    pl.col(shock_point).is_null(),
+                    pl.col(earliest_shock_point).is_null(),
+                )
+            ).is_empty()
+        )
         # Verify the organ association against the original Sepsis 2 evidence,
         # not merely an encounter-level positive flag.
-        valid = organ_paths.join(
+        valid = valid and organ_paths.join(
             sepsis2_associations.select(*keys, organ, types).unique(),
             on=[*keys, organ, types], how="anti",
         ).is_empty()

@@ -8,6 +8,164 @@ from ...configs.severitysepsis import SeveritySepsisConfig, severitysepsisconfig
 from ...utils.temporal_join import temporal_inner_join
 
 
+def _select_vasopressor_per_infection_anchor(
+    infection_with_window: pl.DataFrame,
+    vasopressor_points: pl.DataFrame,
+    *,
+    config: SeveritySepsisConfig,
+) -> pl.DataFrame:
+    """Reduce qualifying vasopressors to one auditable row per anchor.
+
+    A bounded rolling window replaces the all-pairs range join. The selected
+    source row is the earliest administration that can complete the criterion
+    (ties use shock-point ID). Independent minima retain the exact earliest-
+    evidence and criterion-completion timestamps from the old representation.
+    """
+    infection = config.suspected_infection_config
+    vasopressor = config.septicshock_config.vasopressor_criteria
+    encounter_col = config.encounter_col
+    anchor_id_col = config.infection_anchor_id_col
+    shock_id_col = config.shock_point_id_col
+    infect_dt_col = infection.value_name_dt_col
+    infection_met_col = infection.criterion_met_datetime_col
+    admin_col = vasopressor.administration_datetime_col
+    evidence_col = vasopressor.anchor_datetime_col
+    earliest_evidence_id_col = "vasopressor_earliest_evidence_shock_point_id"
+    earliest_evidence_dt_col = "_vasopressor_earliest_evidence_dt"
+    criterion_met_dt_col = "_vasopressor_criterion_met_dt"
+
+    anchor_keys = [encounter_col, anchor_id_col]
+    if (
+        infection_with_window.select(anchor_keys).n_unique()
+        != infection_with_window.height
+    ):
+        raise ValueError(
+            "Infection anchors must be unique before vasopressor reduction"
+        )
+    shock_keys = [encounter_col, shock_id_col]
+    if (
+        vasopressor_points.select(shock_keys).n_unique()
+        != vasopressor_points.height
+    ):
+        raise ValueError(
+            "Vasopressor shock-point IDs must be unique per encounter"
+        )
+    overlapping = sorted(
+        set(infection_with_window.columns)
+        .intersection(vasopressor_points.columns)
+        .difference({encounter_col})
+    )
+    if overlapping:
+        raise ValueError(
+            "Vasopressor association inputs have overlapping columns: "
+            f"{overlapping}"
+        )
+
+    query_dt_col = "_vasopressor_query_dt"
+    query_anchor_col = "_vasopressor_query_is_infection_anchor"
+    query_point_col = "_vasopressor_query_shock_point_id"
+    query_evidence_col = "_vasopressor_query_evidence_dt"
+    rolling_evidence_dt_col = "_vasopressor_min_evidence_dt"
+
+    anchor_queries = infection_with_window.select(
+        encounter_col,
+        anchor_id_col,
+        pl.col(infect_dt_col).alias(query_dt_col),
+        pl.lit(True).alias(query_anchor_col),
+        pl.lit(None, dtype=pl.Int64).alias(query_point_col),
+        pl.lit(None, dtype=pl.Datetime).alias(query_evidence_col),
+    )
+    point_queries = vasopressor_points.select(
+        encounter_col,
+        pl.lit(None, dtype=pl.Int64).alias(anchor_id_col),
+        pl.col(admin_col).alias(query_dt_col),
+        pl.lit(False).alias(query_anchor_col),
+        pl.col(shock_id_col).alias(query_point_col),
+        pl.col(evidence_col).alias(query_evidence_col),
+    )
+    queries = pl.concat([anchor_queries, point_queries]).sort(
+        encounter_col,
+        query_dt_col,
+        query_anchor_col,
+        query_point_col,
+        nulls_last=True,
+    )
+    backward = timedelta(
+        hours=config.infection_2_shock_dysfunction_backward_hrs
+    )
+    period = timedelta(
+        hours=(
+            config.infection_2_shock_dysfunction_backward_hrs
+            + config.infection_2_shock_dysfunction_forward_hrs
+        )
+    )
+    rolling = queries.rolling(
+        index_column=query_dt_col,
+        period=period,
+        offset=-backward,
+        group_by=encounter_col,
+        closed="both",
+    ).agg(
+        pl.col(query_point_col)
+        .sort_by(query_dt_col, query_point_col)
+        .drop_nulls()
+        .first()
+        .alias(shock_id_col),
+        pl.col(query_point_col)
+        .sort_by(query_evidence_col, query_dt_col, query_point_col)
+        .drop_nulls()
+        .first()
+        .alias(earliest_evidence_id_col),
+        pl.col(query_evidence_col).min().alias(rolling_evidence_dt_col),
+    )
+    rolling_keys = rolling.select(encounter_col, query_dt_col)
+    query_keys = queries.select(encounter_col, query_dt_col)
+    if not rolling_keys.equals(query_keys):
+        raise RuntimeError("Vasopressor rolling output lost query-row alignment")
+
+    anchor_matches = (
+        queries.select(
+            encounter_col,
+            anchor_id_col,
+            query_anchor_col,
+        )
+        .with_columns(
+            rolling[shock_id_col],
+            rolling[earliest_evidence_id_col],
+            rolling[rolling_evidence_dt_col],
+        )
+        .filter(
+            pl.col(query_anchor_col)
+            & pl.col(shock_id_col).is_not_null()
+        )
+        .drop(query_anchor_col)
+    )
+    result = (
+        infection_with_window.join(
+            anchor_matches,
+            on=anchor_keys,
+            how="inner",
+            validate="1:1",
+        )
+        .join(
+            vasopressor_points,
+            on=shock_keys,
+            how="inner",
+            validate="m:1",
+        )
+        .with_columns(
+            pl.min_horizontal(infect_dt_col, rolling_evidence_dt_col).alias(
+                earliest_evidence_dt_col
+            ),
+            pl.max_horizontal(infection_met_col, admin_col).alias(
+                criterion_met_dt_col
+            ),
+        )
+        .drop(rolling_evidence_dt_col)
+    )
+    return result
+
+
 def build_sepsis3_associations(
     df_infection_anchors: pl.DataFrame,
     df_sepsis2_associations: pl.DataFrame,
@@ -25,7 +183,9 @@ def build_sepsis3_associations(
     their positive intervals do not need to overlap.
 
     Pathway 3 requires a qualifying vasopressor administration inside that
-    inclusive window. It does not require Sepsis 2.
+    inclusive window. It does not require Sepsis 2. Pathway 3 retains one
+    representative row per infection anchor while preserving the timestamp
+    minima across every qualifying vasopressor administration.
     """
     infection = config.suspected_infection_config
     infect_dt_col = infection.value_name_dt_col
@@ -233,14 +393,10 @@ def build_sepsis3_associations(
         )
     )
 
-    pathway_vasopressor = temporal_inner_join(
+    pathway_vasopressor = _select_vasopressor_per_infection_anchor(
         infection_with_window,
         df_vasopressor_points,
-        encounter_col=encounter_col,
-        comparisons=[
-            (window_start_col, "<=", vasopressor.administration_datetime_col),
-            (window_end_col, ">=", vasopressor.administration_datetime_col),
-        ],
+        config=config,
     )
     pathway_vasopressor = (
         pathway_vasopressor
@@ -252,14 +408,14 @@ def build_sepsis3_associations(
                 pl.col(config.shock_point_id_col),
                 separator=":",
             ).alias("shock_evidence_key"),
-            pl.min_horizontal(
-                infect_dt_col,
-                vasopressor.anchor_datetime_col,
-            ).alias(config.sepsis3_dt_col),
-            pl.max_horizontal(
-                infection_met_col,
-                vasopressor.administration_datetime_col,
-            ).alias(criterion_met_col),
+            pl.col("_vasopressor_earliest_evidence_dt").alias(
+                config.sepsis3_dt_col
+            ),
+            pl.col("_vasopressor_criterion_met_dt").alias(criterion_met_col),
+        )
+        .drop(
+            "_vasopressor_earliest_evidence_dt",
+            "_vasopressor_criterion_met_dt",
         )
     )
 
