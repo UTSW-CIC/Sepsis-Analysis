@@ -5,6 +5,7 @@ from datetime import timedelta
 import polars as pl
 
 from ...configs.severitysepsis import SeveritySepsisConfig, severitysepsisconfig
+from ...utils.temporal_join import temporal_inner_join
 
 
 def build_sepsis3_associations(
@@ -150,27 +151,24 @@ def build_sepsis3_associations(
         )
     )
 
+    pathway_hypotension = temporal_inner_join(
+        sepsis2,
+        df_effective_hypotension_episodes.filter(
+            pl.col("effective_hypotension_flag") == 1
+        ).select(
+            encounter_col,
+            "raw_hypotension_episode_id",
+            "hypotension_episode_start",
+            "hypotension_episode_end",
+        ),
+        encounter_col=encounter_col,
+        comparisons=[
+            (window_start_col, "<=", "hypotension_episode_start"),
+            (window_end_col, ">=", "hypotension_episode_start"),
+        ],
+    )
     pathway_hypotension = (
-        sepsis2.join(
-            df_effective_hypotension_episodes.filter(
-                pl.col("effective_hypotension_flag") == 1
-            ).select(
-                encounter_col,
-                "raw_hypotension_episode_id",
-                "hypotension_episode_start",
-                "hypotension_episode_end",
-            ),
-            on=encounter_col,
-            how="inner",
-            validate="m:m",
-        )
-        .filter(
-            pl.col("hypotension_episode_start").is_between(
-                pl.col(window_start_col),
-                pl.col(window_end_col),
-                closed="both",
-            )
-        )
+        pathway_hypotension
         .with_columns(
             pl.lit("hypotension_sepsis2").alias(pathway_col),
             pl.lit(0, dtype=pl.Int8).alias(vasopressor.flag_col),
@@ -195,25 +193,21 @@ def build_sepsis3_associations(
         name.value for name in config.organdysfunction_config.selected
         if name.value != "cardiovascular"
     ]
-    pathway_lactate = (
+    pathway_lactate = temporal_inner_join(
         sepsis2.filter(
             pl.col(config.sepsis2_first_organ_types_col)
             .list.eval(pl.element().is_in(non_cardiovascular_types))
             .list.any()
-        )
-        .join(
-            df_lactate_gt2_evidence,
-            on=encounter_col,
-            how="inner",
-            validate="m:m",
-        )
-        .filter(
-            pl.col(lactate.evidence_datetime_col).is_between(
-                pl.col(window_start_col),
-                pl.col(window_end_col),
-                closed="both",
-            )
-        )
+        ),
+        df_lactate_gt2_evidence,
+        encounter_col=encounter_col,
+        comparisons=[
+            (window_start_col, "<=", lactate.evidence_datetime_col),
+            (window_end_col, ">=", lactate.evidence_datetime_col),
+        ],
+    )
+    pathway_lactate = (
+        pathway_lactate
         .with_columns(
             pl.lit("lactate_noncardiovascular_sepsis2").alias(pathway_col),
             pl.lit(1, dtype=pl.Int8).alias(lactate.flag_col),
@@ -239,20 +233,17 @@ def build_sepsis3_associations(
         )
     )
 
+    pathway_vasopressor = temporal_inner_join(
+        infection_with_window,
+        df_vasopressor_points,
+        encounter_col=encounter_col,
+        comparisons=[
+            (window_start_col, "<=", vasopressor.administration_datetime_col),
+            (window_end_col, ">=", vasopressor.administration_datetime_col),
+        ],
+    )
     pathway_vasopressor = (
-        infection_with_window.join(
-            df_vasopressor_points,
-            on=encounter_col,
-            how="inner",
-            validate="m:m",
-        )
-        .filter(
-            pl.col(vasopressor.administration_datetime_col).is_between(
-                pl.col(window_start_col),
-                pl.col(window_end_col),
-                closed="both",
-            )
-        )
+        pathway_vasopressor
         .with_columns(
             pl.lit("infection_vasopressor").alias(pathway_col),
             pl.lit(1, dtype=pl.Int8).alias(vasopressor.flag_col),

@@ -11,6 +11,7 @@ from ...configs.septicshock import (
     septicshock_config,
 )
 from ..episode_filter import build_state_episodes
+from ...utils.temporal_join import temporal_inner_join
 from ..hypotension.effective_state import (
     EFFECTIVE_HYPOTENSION_FLAG,
     EPISODE_END,
@@ -388,18 +389,22 @@ def build_septic_shock_interval_episodes(
         if column in df_segments.columns
     ]
     raw = build_state_episodes(df_segments, encounter_col=encounter_col)
-    evidence = (
+    evidence = temporal_inner_join(
         raw.select(
             encounter_col,
             "episode_id",
             "episode_start",
             "episode_end",
-        )
-        .join(df_segments, on=encounter_col, how="inner", validate="m:m")
-        .filter(
-            (pl.col("segment_start") >= pl.col("episode_start"))
-            & (pl.col("segment_end") <= pl.col("episode_end"))
-        )
+        ),
+        df_segments,
+        encounter_col=encounter_col,
+        comparisons=[
+            ("episode_start", "<=", "segment_start"),
+            ("episode_end", ">=", "segment_end"),
+        ],
+    )
+    evidence = (
+        evidence
         .group_by(encounter_col, "episode_id")
         .agg(*[pl.col(column).max().alias(column) for column in component_cols])
     )

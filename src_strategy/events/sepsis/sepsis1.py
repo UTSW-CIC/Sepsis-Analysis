@@ -5,6 +5,7 @@ from datetime import timedelta
 import polars as pl
 
 from ...configs.severitysepsis import SeveritySepsisConfig, severitysepsisconfig
+from ...utils.temporal_join import temporal_inner_join
 
 
 def build_infection_anchors(
@@ -167,25 +168,25 @@ def build_sepsis1_associations(
     window_start_col = "infection_window_start"
     window_end_col = "infection_window_end"
     infect_dt_col = infection.value_name_dt_col
+    infection_with_window = df_infection_anchors.with_columns(
+        (pl.col(infect_dt_col) - backward).alias(window_start_col),
+        (pl.col(infect_dt_col) + forward).alias(window_end_col),
+    )
+    association = temporal_inner_join(
+        infection_with_window,
+        df_effective_sirs_episodes.filter(
+            pl.col(config.effective_sirs_positive_flag_col) == 1
+        ),
+        encounter_col=config.encounter_col,
+        comparisons=[
+            # SIRS episodes are half-open intervals. Exact boundary contact
+            # has zero elapsed overlap and therefore does not qualify.
+            (window_end_col, ">", "sirs_episode_start"),
+            (window_start_col, "<", "sirs_episode_end"),
+        ],
+    )
     association = (
-        df_infection_anchors.join(
-            df_effective_sirs_episodes.filter(
-                pl.col(config.effective_sirs_positive_flag_col) == 1
-            ),
-            on=config.encounter_col,
-            how="inner",
-            validate="m:m",
-        )
-        .with_columns(
-            (pl.col(infect_dt_col) - backward).alias(window_start_col),
-            (pl.col(infect_dt_col) + forward).alias(window_end_col),
-        )
-        # SIRS episodes are half-open intervals. Exact contact with either
-        # window boundary has zero overlap and therefore does not qualify.
-        .filter(
-            (pl.col("sirs_episode_start") < pl.col(window_end_col))
-            & (pl.col("sirs_episode_end") > pl.col(window_start_col))
-        )
+        association
         .with_columns(
             pl.lit(1, dtype=pl.Int8).alias(config.sepsis1_flag_col),
             # Retrospective project onset is the earliest contributing

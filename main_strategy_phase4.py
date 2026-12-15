@@ -257,6 +257,8 @@ agg = Aggregator(
 df_aggregated = agg.aggregate(df_all_no_collisions, backbone)
 save_df(df_aggregated, input_output_config.output_path, df_aggregated_file_name, logger,
          message=f"Aggregation completed, and data is saved to {input_output_config.output_path+'/'+df_aggregated_file_name}")
+# These large preparation frames are persisted and have no later consumers.
+del df_all, backbone
 
 # df_aggregated = load_df(input_output_config.output_path, df_aggregated_file_name)
 
@@ -272,6 +274,7 @@ df_pulmonary_state_timeline = build_pulmonary_state_timeline(
 df_pulmonary_state_segments = build_pulmonary_state_segments(
     df_all_no_collisions,
     df_pf_events,
+    df_state_timeline=df_pulmonary_state_timeline,
     config=pulmonary_dysfunction_config,
 )
 df_aggregated_with_pulmonary = attach_pulmonary_state(
@@ -304,6 +307,7 @@ df_organ_dysfunction_episodes = build_organ_dysfunction_episodes(
     config=organdysfunction_config,
     pulmonary_config=pulmonary_dysfunction_config,
 )
+del df_organ_dysfunction_input
 
 # Reconstruct and filter BP episodes before Sepsis 3 composition. This filter
 # is classification-active and is therefore always applied.
@@ -328,6 +332,7 @@ df_lactate_gt2_evidence = build_lactate_gt2_evidence(
     df_all_no_collisions,
     config=septicshock_config,
 )
+del df_all_no_collisions
 df_septic_shock_point_evidence = build_septic_shock_point_evidence(
     df_vasopressor_evidence,
     config=septicshock_config,
@@ -337,6 +342,7 @@ df_septic_shock_point_evidence = build_septic_shock_point_evidence(
 # optional duration filter is enabled. The effective flag records which raw
 # positive episodes are eligible for classification under the configured mode.
 df_sirs = build_sirs_pipeline(sirs_config).process(df_aggregated)
+del df_aggregated
 df_sirs_segments = build_sirs_state_segments(df_sirs, config=sirs_config)
 if sirs_episode_filter_config.enabled:
     sirs_episode_results = run_episode_filter(

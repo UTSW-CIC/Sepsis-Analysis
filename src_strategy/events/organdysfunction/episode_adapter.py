@@ -19,6 +19,7 @@ from ...configs.pulmonarydysfunction import (
     pulmonary_dysfunction_config,
 )
 from ..episode_filter import build_state_episodes
+from ...utils.temporal_join import temporal_inner_join
 from .pipeline import build_organ_dysfunction_pipeline
 
 
@@ -582,18 +583,22 @@ def build_organ_dysfunction_episodes(
             .alias(f"pulmonary{config.source_evidence_suffix}")
         )
     raw = build_state_episodes(df_segments, encounter_col=encounter_col)
-    evidence = (
+    evidence = temporal_inner_join(
         raw.select(
             encounter_col,
             "episode_id",
             "episode_start",
             "episode_end",
-        )
-        .join(df_segments, on=encounter_col, how="inner", validate="m:m")
-        .filter(
-            (pl.col("segment_start") >= pl.col("episode_start"))
-            & (pl.col("segment_end") <= pl.col("episode_end"))
-        )
+        ),
+        df_segments,
+        encounter_col=encounter_col,
+        comparisons=[
+            ("episode_start", "<=", "segment_start"),
+            ("episode_end", ">=", "segment_end"),
+        ],
+    )
+    evidence = (
+        evidence
         .group_by(encounter_col, "episode_id")
         .agg(
             pl.col(config.flag_col)

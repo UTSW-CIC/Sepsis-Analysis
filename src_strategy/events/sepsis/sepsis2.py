@@ -5,6 +5,7 @@ from datetime import timedelta
 import polars as pl
 
 from ...configs.severitysepsis import SeveritySepsisConfig, severitysepsisconfig
+from ...utils.temporal_join import temporal_inner_join
 
 
 def _organ_failure_items(
@@ -127,23 +128,23 @@ def build_sepsis2_associations(
         df_organ_episodes,
         config=config,
     )
+    infection_with_window = df_infection_anchors.with_columns(
+        (pl.col(infect_dt_col) - backward).alias(window_start_col),
+        (pl.col(infect_dt_col) + forward).alias(window_end_col),
+    )
+    association = temporal_inner_join(
+        infection_with_window,
+        first_organ_episodes,
+        encounter_col=config.encounter_col,
+        comparisons=[
+            # Organ episodes are half-open intervals. Exact boundary contact
+            # has no elapsed overlap and therefore does not establish Sepsis 2.
+            (window_end_col, ">", "organ_episode_start"),
+            (window_start_col, "<", "organ_episode_end"),
+        ],
+    )
     association = (
-        df_infection_anchors.join(
-            first_organ_episodes,
-            on=config.encounter_col,
-            how="inner",
-            validate="m:m",
-        )
-        .with_columns(
-            (pl.col(infect_dt_col) - backward).alias(window_start_col),
-            (pl.col(infect_dt_col) + forward).alias(window_end_col),
-        )
-        # Organ episodes are half-open intervals. Exact boundary contact has
-        # no elapsed overlap and therefore does not establish Sepsis 2.
-        .filter(
-            (pl.col("organ_episode_start") < pl.col(window_end_col))
-            & (pl.col("organ_episode_end") > pl.col(window_start_col))
-        )
+        association
         .with_columns(
             pl.lit(1, dtype=pl.Int8).alias(config.sepsis2_flag_col),
             # Retrospective project onset is the earliest contributing

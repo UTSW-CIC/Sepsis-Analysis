@@ -546,3 +546,45 @@ Final validation: 352 tests passed; the same six pre-existing failures remain
 (loader filename contract, three encounter-exclusion tests, run-identity
 expectation, SIRS filter default). All new export tests passed. Python
 compilation and `git diff --check` passed. No patient outputs generated.
+
+## 2026-12-14 memory-bounded temporal joins
+
+The Phase 5 versioned run was killed after reaching about 246 GiB resident
+memory. Code review found several encounter-only many-to-many joins that
+created all within-encounter pairs and filtered by time afterward. The owner
+authorized behavior-preserving optimization after reviewing the affected joins
+and the parity-testing plan.
+
+Implemented a shared DuckDB temporal hash join that keeps encounter equality
+and range predicates inside the join plan. It rejects ambiguous overlapping
+payload columns and restores source Polars dtypes, including empty Null-typed
+pathways. Replaced join-then-filter patterns for organ episode evidence,
+Sepsis 1 SIRS overlap, Sepsis 2 organ overlap, all three Sepsis 3 pathways,
+P/F PaO2-FiO2 pairing, and the currently inactive septic-shock interval
+episode adapter. Clinical boundary semantics are unchanged: episode overlap is
+half-open while shock point windows and the two-hour P/F boundary are inclusive.
+
+Pulmonary segment construction now accepts the already-built state timeline,
+avoiding a duplicate reconstruction in `main_strategy_phase4.py`. Outcome
+export now validates summaries and anchor references using narrow keys, selects
+first-onset and earliest-maximum-severity ties, and only then joins detailed
+evidence and serializes JSON. All distinct selected evidence remains retained.
+The active script also releases persisted preparation-only frames immediately
+after their final consumer (`df_all`, backbone, organ input, collision-free
+events, and the base aggregate), reducing simultaneous references to large
+tables without changing any saved output.
+
+Validation used synthetic data only. New temporal-join tests compare optimized
+output exactly with legacy join/filter results at lower, upper, inside, and
+outside boundaries; they also cover empty-schema preservation and ambiguous
+columns. Existing focused tests cover evidence provenance, first-per-organ
+selection, three shock pathways, P/F nearest/tie rules, pulmonary state reuse,
+and outcome ties. Focused optimization suite: 87 passed. Full suite: 355 passed
+with the same six pre-existing failures. `git diff --check` passed. The patient
+pipeline was not rerun, so full-cohort peak-memory reduction is not yet measured.
+
+During editing, the project filesystem intermittently returned ENOSPC for
+larger patch writes even though filesystem-level capacity appeared available.
+Two affected tracked files were immediately restored byte-for-byte from HEAD in
+small patch chunks before their intended edits were reapplied. Tests were run
+with bytecode/cache writes disabled and temporary test files under `/tmp`.

@@ -5,11 +5,14 @@ from datetime import timedelta
 import polars as pl
 
 from ..configs.pulmonarydysfunction import PFConfig, pf_config
+from ..utils.temporal_join import temporal_inner_join
 
 
 _PAO2_ROW_ID = "_pf_pao2_row_id"
 _PAIR_DISTANCE = "_pf_pair_distance"
 _FIO2_IS_PRIOR = "_pf_fio2_is_prior"
+_PAIR_WINDOW_START = "_pf_pair_window_start"
+_PAIR_WINDOW_END = "_pf_pair_window_end"
 
 
 class PFRatioBuilder:
@@ -137,11 +140,26 @@ class PFRatioBuilder:
             & (pl.col(config.fio2_fraction_col) <= 1)
         )
 
-        candidates = pao2.select(
+        pair_window = pl.lit(
+            timedelta(hours=config.time_window_between_pao2_fio2_hrs)
+        )
+        pao2_windows = pao2.select(
             _PAO2_ROW_ID,
             config.encounter_col,
             config.pao2_time_col,
-        ).join(fio2, on=config.encounter_col, how="inner")
+        ).with_columns(
+            (pl.col(config.pao2_time_col) - pair_window).alias(_PAIR_WINDOW_START),
+            (pl.col(config.pao2_time_col) + pair_window).alias(_PAIR_WINDOW_END),
+        )
+        candidates = temporal_inner_join(
+            pao2_windows,
+            fio2,
+            encounter_col=config.encounter_col,
+            comparisons=[
+                (_PAIR_WINDOW_START, "<=", config.fio2_time_col),
+                (_PAIR_WINDOW_END, ">=", config.fio2_time_col),
+            ],
+        )
 
         # Approved decision: measurements exactly two hours apart qualify.
         candidates = candidates.with_columns(

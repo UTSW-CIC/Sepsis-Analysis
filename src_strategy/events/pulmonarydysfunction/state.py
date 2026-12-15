@@ -498,13 +498,18 @@ def build_pulmonary_state_segments(
     df_events: pl.DataFrame,
     df_pf_events: pl.DataFrame,
     *,
+    df_state_timeline: pl.DataFrame | None = None,
     config: PulmonaryDysfunctionConfig = pulmonary_dysfunction_config,
 ) -> pl.DataFrame:
     """Convert pulmonary state change points into half-open intervals."""
-    timeline = build_pulmonary_state_timeline(
-        df_events,
-        df_pf_events,
-        config=config,
+    timeline = (
+        build_pulmonary_state_timeline(
+            df_events,
+            df_pf_events,
+            config=config,
+        )
+        if df_state_timeline is None
+        else df_state_timeline
     )
     return (
         timeline.with_columns(
