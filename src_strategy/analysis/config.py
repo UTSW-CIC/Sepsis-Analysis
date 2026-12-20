@@ -22,9 +22,12 @@ BILLED_POA_STATUS_COL = "billed_poa_status"
 ARRIVAL_TO_SEPSIS_HOURS_COL = "arrival_to_sepsis_hours"
 
 SEPSIS_ENCOUNTER_FILENAME = "df_sepsis_encounters.parquet"
+SEPSIS_OUTCOME_FILENAME = "df_sepsis_outcome.parquet"
 SEPSIS3_ASSOCIATION_FILENAME = "df_sepsis3_associations.parquet"
 VASOPRESSOR_EVIDENCE_FILENAME = "df_vasopressor_evidence.parquet"
+PULMONARY_TIMELINE_FILENAME = "df_pulmonary_state_timeline.parquet"
 SEPSIS3_PATHWAY_COL = "sepsis_3_pathway"
+SEPSIS3_ORGAN_TYPES_COL = "first_organ_dysfunction_types"
 HYPOTENSION_PATHWAY_VALUE = "hypotension_sepsis2"
 LACTATE_PATHWAY_VALUE = "lactate_noncardiovascular_sepsis2"
 VASOPRESSORS_PATHWAY_VALUE = "infection_vasopressor"
@@ -68,6 +71,24 @@ class Phase4AnalysisConfig:
             "icu_status_counts": "icu_status_counts.parquet",
             "icu_sepsis3_pathway_counts": (
                 "icu_sepsis3_pathway_counts.parquet"
+            ),
+            "sirs_criterion_counts": "sirs_criterion_counts.parquet",
+            "sirs_combination_counts": "sirs_combination_counts.parquet",
+            "sepsis3_pathway_counts": "sepsis3_pathway_counts.parquet",
+            "sepsis3_pathway_organ_counts": (
+                "sepsis3_pathway_organ_counts.parquet"
+            ),
+            "sepsis3_pathway_organ_combinations": (
+                "sepsis3_pathway_organ_combinations.parquet"
+            ),
+            "sepsis3_pathway_hepatic_coagulation_groups": (
+                "sepsis3_pathway_hepatic_coagulation_groups.parquet"
+            ),
+            "pulmonary_start_criterion_counts": (
+                "pulmonary_start_criterion_counts.parquet"
+            ),
+            "pulmonary_start_combination_counts": (
+                "pulmonary_start_combination_counts.parquet"
             ),
             "arrival_to_sepsis_summary": "arrival_to_sepsis_summary.parquet",
             "length_of_stay_by_category": (
@@ -121,6 +142,27 @@ class Phase4AnalysisConfig:
             },
             "icu_sepsis3_pathway_percentage_denominator": (
                 "non-null ICU status within computed or billed Sepsis 3"
+            ),
+            "sirs_contribution_cohort": (
+                "final calculated severity exactly Sepsis 1"
+            ),
+            "sirs_contribution_evidence": (
+                "component flags at the deterministic maximum-severity "
+                "SIRS episode start"
+            ),
+            "sepsis3_pathway_attribution": (
+                "every qualifying pathway once per final Sepsis 3 encounter"
+            ),
+            "sepsis3_organ_attribution": (
+                "union of organ types across qualifying associations within "
+                "each encounter and pathway"
+            ),
+            "pulmonary_start_cohort": (
+                "all non-excluded encounters with positive pulmonary state"
+            ),
+            "pulmonary_start_evidence": (
+                "criteria at the first transition from unknown/nonpositive "
+                "to positive pulmonary dysfunction"
             ),
         }
 

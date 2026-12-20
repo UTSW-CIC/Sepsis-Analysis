@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 
 import polars as pl
@@ -164,8 +165,40 @@ def _sepsis3_associations() -> pl.DataFrame:
                 "hypotension_sepsis2",
                 "infection_vasopressor",
             ],
+            "first_organ_dysfunction_types": [["renal"], None],
         },
-        schema_overrides={"EncounterEpicCsn": pl.Int64},
+        schema_overrides={
+            "EncounterEpicCsn": pl.Int64,
+            "first_organ_dysfunction_types": pl.List(pl.String),
+        },
+    )
+
+
+def _sepsis_outcome() -> pl.DataFrame:
+    def evidence(*flags: str) -> str:
+        return json.dumps([{
+            "severity": 1,
+            **{flag: 1 for flag in flags},
+        }])
+
+    return pl.DataFrame({
+        "sepsis_score": [1, 1],
+        "max_severity_evidence_json": [
+            evidence("Temp_Abnormal_Flag", "HR_High_Flag"),
+            evidence("HR_High_Flag", "Resp_Rate_High_Flag"),
+        ],
+    })
+
+
+def _pulmonary_timeline() -> pl.DataFrame:
+    return pl.DataFrame(
+        schema={
+            "EncounterEpicCsn": pl.Int64,
+            "pulmonary_state_time": pl.Datetime,
+            "pulmonary_transition_time": pl.Datetime,
+            "pulmonary_transition_type": pl.List(pl.String),
+            "pulmonary_dysfunction_flag": pl.Int8,
+        }
     )
 
 
@@ -176,8 +209,10 @@ def _analysis_tables() -> dict[str, pl.DataFrame]:
     )
     inputs = Phase4AnalysisInputs(
         sepsis_encounters=_sepsis_encounters(),
+        sepsis_outcome=_sepsis_outcome(),
         sepsis3_associations=_sepsis3_associations(),
         vasopressor_evidence=_vasopressor_evidence(),
+        pulmonary_timeline=_pulmonary_timeline(),
     )
     cohort = pipeline.prepare_cohort(inputs)
     return pipeline.build_tables(inputs, cohort)
@@ -344,7 +379,7 @@ def test_figure_pipeline_renders_complete_configured_inventory(
 
     rendered = {path.name for path in tmp_path.glob("*.png")}
     assert rendered == set(phase4_figure_config.figure_filenames)
-    assert len(rendered) == 33
+    assert len(rendered) == 40
     assert all((tmp_path / filename).stat().st_size > 0 for filename in rendered)
 
 

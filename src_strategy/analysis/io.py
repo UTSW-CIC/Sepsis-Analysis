@@ -14,7 +14,9 @@ from src_strategy.run_manifest import (
 
 from .config import (
     ENCOUNTER_COL,
+    PULMONARY_TIMELINE_FILENAME,
     SEPSIS_ENCOUNTER_FILENAME,
+    SEPSIS_OUTCOME_FILENAME,
     SEPSIS3_ASSOCIATION_FILENAME,
     VASOPRESSOR_EVIDENCE_FILENAME,
     Phase4AnalysisConfig,
@@ -24,7 +26,7 @@ from .config import (
 def validate_completed_clinical_run(
     clinical_run_dir: Path,
 ) -> ClinicalRunManifest:
-    """Validate run completion, provenance, and the three required inputs."""
+    """Validate run completion, provenance, and all required inputs."""
     if not clinical_run_dir.is_dir():
         raise FileNotFoundError(
             f"Clinical-run directory does not exist: {clinical_run_dir}"
@@ -44,8 +46,10 @@ def validate_completed_clinical_run(
 
     for filename in [
         SEPSIS_ENCOUNTER_FILENAME,
+        SEPSIS_OUTCOME_FILENAME,
         SEPSIS3_ASSOCIATION_FILENAME,
         VASOPRESSOR_EVIDENCE_FILENAME,
+        PULMONARY_TIMELINE_FILENAME,
     ]:
         if filename not in manifest_tables:
             raise ValueError(
@@ -118,7 +122,7 @@ def write_analysis_bundle(
         )
 
     analysis_manifest = {
-        "analysis_schema_version": "5",
+        "analysis_schema_version": "6",
         "status": "complete",
         "created_at_utc": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         "source_clinical_run": {

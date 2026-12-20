@@ -19,6 +19,11 @@ from .category_figures import (
     plot_single_category_counts,
 )
 from .config import Phase4AnalysisConfig, phase4_analysis_config
+from .criteria_figures import (
+    plot_pulmonary_start_attribution,
+    plot_sepsis3_pathway_attribution,
+    plot_sirs_criterion_contributions,
+)
 from .figure_config import Phase4FigureConfig, phase4_figure_config
 from .figure_io import (
     load_completed_analysis_bundle,
@@ -85,6 +90,7 @@ class Phase4FigurePipeline:
 
     def _render_figures(self, tables: dict[str, pl.DataFrame]) -> None:
         self._render_category_figures(tables)
+        self._render_criteria_figures(tables)
         self._render_vasopressor_figures(tables)
         self._render_outcome_figures(tables)
 
@@ -242,6 +248,30 @@ class Phase4FigurePipeline:
 
         plot_poa_status_comparison(
             tables["poa_status_counts"],
+            output_dir=self.output_dir,
+            config=self.figure_config,
+        )
+
+    def _render_criteria_figures(
+        self,
+        tables: dict[str, pl.DataFrame],
+    ) -> None:
+        plot_sirs_criterion_contributions(
+            tables["sirs_criterion_counts"],
+            tables["sirs_combination_counts"],
+            output_dir=self.output_dir,
+            config=self.figure_config,
+        )
+        plot_sepsis3_pathway_attribution(
+            tables["sepsis3_pathway_counts"],
+            tables["sepsis3_pathway_organ_counts"],
+            tables["sepsis3_pathway_hepatic_coagulation_groups"],
+            output_dir=self.output_dir,
+            config=self.figure_config,
+        )
+        plot_pulmonary_start_attribution(
+            tables["pulmonary_start_criterion_counts"],
+            tables["pulmonary_start_combination_counts"],
             output_dir=self.output_dir,
             config=self.figure_config,
         )

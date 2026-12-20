@@ -15,10 +15,18 @@ from .category_tables import (
     build_poa_status_counts,
 )
 from .cohort import build_analysis_cohort
+from .criteria_tables import (
+    build_pulmonary_start_tables,
+    build_sepsis3_pathway_organ_tables,
+    build_sirs_contribution_tables,
+)
 from .config import (
     ENCOUNTER_COL,
+    PULMONARY_TIMELINE_FILENAME,
     SEPSIS_ENCOUNTER_FILENAME,
+    SEPSIS_OUTCOME_FILENAME,
     SEPSIS3_ASSOCIATION_FILENAME,
+    SEPSIS3_ORGAN_TYPES_COL,
     SEPSIS3_PATHWAY_COL,
     VASOPRESSOR_EVIDENCE_FILENAME,
     Phase4AnalysisConfig,
@@ -43,11 +51,13 @@ from .vasopressor_tables import (
 
 @dataclass(frozen=True)
 class Phase4AnalysisInputs:
-    """The three versioned clinical tables required by current analyses."""
+    """Versioned clinical tables required by the aggregate analyses."""
 
     sepsis_encounters: pl.DataFrame
+    sepsis_outcome: pl.DataFrame
     sepsis3_associations: pl.DataFrame
     vasopressor_evidence: pl.DataFrame
+    pulmonary_timeline: pl.DataFrame
 
 
 class Phase4CoreAnalysisPipeline(AnalysisPipeline):
@@ -66,18 +76,32 @@ class Phase4CoreAnalysisPipeline(AnalysisPipeline):
             sepsis_encounters=pl.read_parquet(
                 self.clinical_run_dir / SEPSIS_ENCOUNTER_FILENAME
             ),
-            # The association artifact is large, but this analysis needs only
-            # one distinct encounter/pathway pair for each pathway met.
+            sepsis_outcome=pl.read_parquet(
+                self.clinical_run_dir / SEPSIS_OUTCOME_FILENAME,
+                columns=[
+                    "sepsis_score",
+                    "max_severity_evidence_json",
+                ],
+            ),
+            # The association artifact is large. Column pruning and uniqueness
+            # retain only encounter/pathway/organ attribution evidence.
             sepsis3_associations=(
                 pl.scan_parquet(
                     self.clinical_run_dir / SEPSIS3_ASSOCIATION_FILENAME
                 )
-                .select(ENCOUNTER_COL, SEPSIS3_PATHWAY_COL)
+                .select(
+                    ENCOUNTER_COL,
+                    SEPSIS3_PATHWAY_COL,
+                    SEPSIS3_ORGAN_TYPES_COL,
+                )
                 .unique()
                 .collect()
             ),
             vasopressor_evidence=pl.read_parquet(
                 self.clinical_run_dir / VASOPRESSOR_EVIDENCE_FILENAME
+            ),
+            pulmonary_timeline=pl.read_parquet(
+                self.clinical_run_dir / PULMONARY_TIMELINE_FILENAME
             ),
         )
 
@@ -93,6 +117,22 @@ class Phase4CoreAnalysisPipeline(AnalysisPipeline):
             cohort,
             inputs.vasopressor_evidence,
         )
+        sirs_criteria, sirs_combinations = build_sirs_contribution_tables(
+            inputs.sepsis_outcome
+        )
+        (
+            sepsis3_pathways,
+            sepsis3_organs,
+            sepsis3_organ_combinations,
+            sepsis3_hepatic_coagulation_groups,
+        ) = build_sepsis3_pathway_organ_tables(
+            inputs.sepsis_encounters,
+            inputs.sepsis3_associations,
+        )
+        (
+            pulmonary_start_criteria,
+            pulmonary_start_combinations,
+        ) = build_pulmonary_start_tables(inputs.pulmonary_timeline)
         return {
             "category_counts": build_category_counts(cohort, self.config),
             "poa_status_counts": build_poa_status_counts(cohort, self.config),
@@ -116,6 +156,20 @@ class Phase4CoreAnalysisPipeline(AnalysisPipeline):
                     cohort,
                     inputs.sepsis3_associations,
                 )
+            ),
+            "sirs_criterion_counts": sirs_criteria,
+            "sirs_combination_counts": sirs_combinations,
+            "sepsis3_pathway_counts": sepsis3_pathways,
+            "sepsis3_pathway_organ_counts": sepsis3_organs,
+            "sepsis3_pathway_organ_combinations": (
+                sepsis3_organ_combinations
+            ),
+            "sepsis3_pathway_hepatic_coagulation_groups": (
+                sepsis3_hepatic_coagulation_groups
+            ),
+            "pulmonary_start_criterion_counts": pulmonary_start_criteria,
+            "pulmonary_start_combination_counts": (
+                pulmonary_start_combinations
             ),
             "mortality_by_category": build_mortality_by_category(
                 cohort,

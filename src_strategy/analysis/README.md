@@ -31,9 +31,11 @@ AnalysisPipeline.run()
 | `category_tables.py` | Category counts, POA counts, and crosstabs |
 | `outcome_tables.py` | Mortality, time-to-sepsis, LOS summaries, and patient-neutral LOS frequencies |
 | `vasopressor_tables.py` | Qualifying vasopressor-window analyses |
+| `criteria_tables.py` | SIRS, Sepsis 3 pathway/organ, and pulmonary-start attribution |
 | `io.py` | Clinical-run validation and analysis-bundle publication |
 | `category_figures.py` | Category, POA, mortality, and heatmap figures |
 | `outcome_figures.py` | Time-to-sepsis, LOS, and mortality figures |
+| `criteria_figures.py` | Criterion-attribution bar charts |
 | `figure_config.py` | Stable figure inventory and presentation settings |
 | `figure_io.py` | Analysis-bundle validation and figure publication |
 | `figure_pipeline.py` | Composition of figures from aggregate tables |
@@ -44,7 +46,7 @@ point. It does not contain clinical or analytical transformations.
 ## Figures
 
 `main_analysis_figures_phase4.py` reads a completed aggregate analysis bundle;
-it never reads encounter-level clinical tables. It creates 33 figures:
+it never reads encounter-level clinical tables. It creates 40 figures:
 
 - 24 figures corresponding to the legacy `CoreAnalysis` outputs.
 - One mortality-rate heatmap crossing computed Sepsis severity 1/2/3 with
@@ -66,6 +68,17 @@ it never reads encounter-level clinical tables. It creates 33 figures:
 - One aggregate-native replacement for the patient-level arrival-to-sepsis
   strip/box plot. It shows the range as a thin line, IQR as a thick line, and
   median as a point.
+- Seven criterion-attribution figures: SIRS contributors and combinations for
+  final Sepsis 1, all independently qualifying Sepsis 3 pathways, organ
+  contributors and focused hepatic/coagulation groups within each pathway,
+  and pulmonary criteria and combinations at the first positive transition.
+
+The corresponding aggregate tables preserve the explicit denominators.
+Criterion and pathway contributions are nonexclusive where one encounter may
+have several contributors. Combination and hepatic/coagulation-group tables
+are mutually exclusive within their stated encounter or encounter/pathway
+denominator. The full Sepsis 3 organ-combination table is retained for audit
+even though the focused hepatic/coagulation grouping is used for presentation.
 
 The five legacy LOS stripplot-plus-boxplot figures are reconstructed from a
 patient-neutral frequency table. Persisted analysis artifacts contain no
@@ -83,7 +96,7 @@ python main_analysis_figures_phase4.py \
 
 ## Future extensions
 
-The planned calculated-`No Sepsis` investigation and organ-type attribution
-can reuse `AnalysisPipeline.run()` while providing their own cohort and table
-builders. They should not be added to the current positive-sepsis table set
-until their denominators and evidence-grain contracts are approved.
+The planned calculated-`No Sepsis` investigation can reuse
+`AnalysisPipeline.run()` while providing its own cohort and table builders. It
+should not be added to the current positive-sepsis table set until its
+denominator and evidence-grain contracts are approved.
